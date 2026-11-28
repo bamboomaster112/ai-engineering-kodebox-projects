@@ -73,3 +73,8 @@ fieldset { border: 0; padding: 0; margin: 0 0 6px; } legend { font-weight: 600; 
 .table th, .table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .big { font-size: 26px; font-weight: 700; margin: 4px 0 12px; }
 .pre { white-space: pre-wrap; font-size: 12.5px; background: var(--bg); padding: 12px; border-radius: 9px; border: 1px solid var(--line); }
+
+.image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-top: 12px; }
+.image-card { margin: 0; }
+.image-card img { width: 100%; height: auto; border-radius: 8px; display: block; }
+.image-card figcaption { font-size: 0.85rem; margin-top: 4px; }

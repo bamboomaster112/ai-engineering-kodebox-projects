@@ -14,6 +14,7 @@
       <button role="tab" data-tab="web">Ask the Web</button>
       <button role="tab" data-tab="research">Deep Research</button>
       <button role="tab" data-tab="playground">Playground</button>
+      <button role="tab" data-tab="images">Images</button>
       <button role="tab" data-tab="usage">Usage</button>
     </nav>
   </header>
@@ -89,6 +90,20 @@
         </form>
         <div id="pg-summary" class="muted"></div>
         <div id="pg-results" class="grid"></div>
+      </div>
+    </section>
+
+    <section id="tab-images" class="panel">
+      <div class="card">
+        <h2>Images</h2>
+        <p class="muted">Text to image with a local SDXL model on the GPU box. Prompts are checked first and every image is checked before it is shown. No uploads: it never edits photos.</p>
+        <form id="image-form" class="row">
+          <input id="image-input" maxlength="500" minlength="3" placeholder="e.g. Isometric illustration of a CI pipeline with build, test and deploy stages" required>
+          <select id="image-size" aria-label="Size"><option value="768" selected>768</option><option value="1024">1024</option><option value="512">512</option></select>
+          <button type="submit">Generate</button>
+        </form>
+        <div id="image-status" class="muted"></div>
+        <div id="image-grid" class="image-grid"></div>
       </div>
     </section>
 

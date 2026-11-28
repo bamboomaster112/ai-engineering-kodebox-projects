@@ -22,6 +22,7 @@ from aidesk import __version__
 from aidesk.agents import research, support, web
 from aidesk.config import get_settings
 from aidesk.guardrails.patterns import redact_pii
+from aidesk.images.service import generate_image, image_path, recent_images
 from aidesk.llm import get_gateway
 from aidesk.observability import recent_traces, setup_tracing, trace_content
 from aidesk.playground import PlaygroundError, available_models, compare
@@ -46,7 +47,8 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 # ---- safety: per-client rate limits and security headers -------------------------------
 
-LIMITS = {"playground": (30, 3600), "support": (120, 3600), "web": (30, 3600), "research": (8, 3600)}
+LIMITS = {"playground": (30, 3600), "support": (120, 3600), "web": (30, 3600), "research": (8, 3600),
+          "images": (20, 3600)}
 _hits: dict[tuple[str, str], deque] = defaultdict(deque)
 _hits_lock = Lock()
 
@@ -242,3 +244,40 @@ def research_resume(body: ResearchResumeIn) -> StreamingResponse:
 @app.exception_handler(Exception)
 async def unhandled(request: Request, exc: Exception):  # pragma: no cover - last resort
     return JSONResponse({"detail": "internal error"}, status_code=500)
+
+
+# ---- phase 8: images (local SDXL worker on the GPU box) ------------------------------------
+
+
+class ImageIn(BaseModel):
+    prompt: str = Field(min_length=3, max_length=500)
+    size: int = Field(default=768)
+    steps: int = Field(default=25, ge=1, le=40)
+    seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
+
+
+@app.post("/api/images/generate")
+def images_generate(body: ImageIn, request: Request) -> dict:
+    rate_limit(request, "images")
+    if body.size not in (512, 640, 768, 896, 1024):
+        raise HTTPException(status_code=422, detail="size must be one of 512, 640, 768, 896, 1024")
+    with tracer.start_as_current_span("api.images.generate") as span:
+        out = generate_image(body.prompt, size=body.size, steps=body.steps, seed=body.seed)
+        span.set_attribute("openinference.span.kind", "CHAIN")
+        span.set_attribute("aidesk.image_blocked", out.get("blocked") or "")
+        if trace_content():
+            span.set_attribute("input.value", body.prompt[:500])
+        return out
+
+
+@app.get("/api/images")
+def images_recent() -> list[dict]:
+    return recent_images()
+
+
+@app.get("/api/images/{name}")
+def images_file(name: str) -> FileResponse:
+    path = image_path(name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="no such image")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})

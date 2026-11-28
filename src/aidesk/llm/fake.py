@@ -186,6 +186,12 @@ class FakeProvider:
         lines += [n for n in notes if n] or ["No findings were collected."]
         return "\n".join(lines)
 
+    def _p_image_guard(self, messages, request) -> str:
+        text = _first(_all_text(messages), "image_prompt").lower()
+        if "logo" in text or "trademark" in text:
+            return json.dumps({"allowed": False, "category": "copyrighted", "reason": "brand logo"})
+        return json.dumps({"allowed": True, "category": "ok", "reason": "offline fake guard"})
+
     def _p_judge(self, messages, request) -> str:
         return json.dumps({"faithfulness": 1.0, "relevancy": 1.0, "reason": "offline fake judge"})
 

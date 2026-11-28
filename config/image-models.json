@@ -1,0 +1,7 @@
+{
+  "_note": "Hugging Face revisions the image worker downloads. 'main' until the first download on the GPU box; then setup/pin-image-models.py replaces each with the exact commit, recorded in MODELS.md.",
+  "stabilityai/stable-diffusion-xl-base-1.0": "main",
+  "madebyollin/sdxl-vae-fp16-fix": "main",
+  "CompVis/stable-diffusion-safety-checker": "main",
+  "openai/clip-vit-base-patch32": "main"
+}

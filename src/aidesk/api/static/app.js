@@ -67,6 +67,7 @@ document.querySelectorAll(".tabs button").forEach((btn) => btn.addEventListener(
   document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b === btn)));
   document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${btn.dataset.tab}`));
   if (btn.dataset.tab === "usage") loadUsage();
+  if (btn.dataset.tab === "images") loadImages();
 }));
 
 // ---- status ------------------------------------------------------------------------------
@@ -257,3 +258,30 @@ async function loadUsage() {
 $("#refresh-usage").addEventListener("click", loadUsage);
 
 loadHealth(); loadTickets(); loadModels();
+
+// ---- images (phase 8) ----------------------------------------------------------------------
+function imageCard(img) {
+  return `<figure class="image-card"><img src="${esc(img.image)}" alt="${esc(img.prompt)}" loading="lazy">`
+    + `<figcaption>${esc(img.prompt)}<br><span class="muted">seed ${esc(img.seed)} · ${esc(img.size)}px · `
+    + `${esc(img.worker_seconds)} s</span></figcaption></figure>`;
+}
+
+async function loadImages() {
+  try {
+    const items = await api("api/images");
+    $("#image-grid").innerHTML = items.map(imageCard).join("");
+  } catch (e) { $("#image-status").textContent = e.message; }
+}
+
+$("#image-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const btn = ev.submitter || $("#image-form button");
+  busy(btn, true, "Generating...");
+  $("#image-status").textContent = "Checking the prompt, then generating on the GPU (about 15 to 40 seconds).";
+  try {
+    const out = await api("api/images/generate", { prompt: $("#image-input").value.trim(), size: Number($("#image-size").value) });
+    if (out.blocked) { $("#image-status").textContent = out.message; }
+    else { $("#image-status").textContent = `Done in ${out.total_seconds} s.`; $("#image-grid").insertAdjacentHTML("afterbegin", imageCard(out)); }
+  } catch (e) { $("#image-status").textContent = e.message; }
+  busy(btn, false, "Generate");
+});

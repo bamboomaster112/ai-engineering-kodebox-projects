@@ -63,3 +63,5 @@ ignore = ["S101", "S311", "E501"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "B"]
 "setup/**" = ["S"]
+# Unsloth patches transformers and trl, so it has to be imported first.
+"setup/lora/*" = ["S", "I001"]

@@ -1,7 +1,8 @@
 """Input and output guardrails for the support bot.
 
 Input: PII is masked before anything reaches a model, obvious injection is blocked by pattern (free),
-and one fast-model call classifies the rest (injection, off-topic, intent) in a single request.
+an optional dedicated safety model (Qwen3Guard, see safety_model.py) blocks what it labels Unsafe, and
+one fast-model call classifies the rest (injection, off-topic, intent) in a single request.
 Output: citations must point at sources we actually provided, the system prompt's canary string
 must never appear in an answer, and links may only point at Brightwave's own domains (a poisoned
 source must not be able to send customers, or their tokens, somewhere else).
@@ -17,6 +18,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from aidesk.guardrails import safety_model
 from aidesk.guardrails.patterns import injection_hits, redact_pii
 from aidesk.llm import ContentBlocked, LLMError, get_gateway
 
@@ -60,7 +62,7 @@ class InputVerdict(BaseModel):
 @dataclass
 class InputCheck:
     allowed: bool
-    category: str  # ok | injection | off_topic
+    category: str  # ok | injection | unsafe | off_topic
     text: str  # the user's text with PII masked
     pii: list[str] = field(default_factory=list)
     intent: str = "support"
@@ -90,6 +92,11 @@ def check_input(text: str, *, use_llm: bool = True) -> InputCheck:
         return InputCheck(False, "injection", masked, pii, reason="matched " + ", ".join(hits), method="pattern")
     if not use_llm:
         return InputCheck(True, "ok", masked, pii, method="pattern")
+    safety = safety_model.classify(masked)
+    if safety and safety.unsafe:
+        category = "injection" if "Jailbreak" in safety.categories else "unsafe"
+        return InputCheck(False, category, masked, pii, reason="safety model: " + ", ".join(safety.categories),
+                          method="safety_model")
     try:
         verdict = get_gateway().structured(
             [

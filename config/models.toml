@@ -32,6 +32,17 @@ json_schema = true
 embed_dimensions_param = false
 reasoning_effort_none = true
 
+[providers.guard]
+# Qwen3Guard-Gen, the optional local safety model: src/aidesk/guardrails/guard_server.py on the CPU box,
+# or vLLM on the GPU box (phase 9). Enable it for any profile with
+#   AIDESK_MODEL_SAFETY=guard:Qwen/Qwen3Guard-Gen-0.6B
+base_url = "http://127.0.0.1:8004/v1"          # AIDESK_GUARD_BASE_URL overrides
+api_key_env = ""
+metered = false
+json_schema = false
+embed_dimensions_param = false
+reasoning_effort_none = false
+
 # ---- profiles --------------------------------------------------------------------------------
 
 [profiles.kodekey]
@@ -60,7 +71,23 @@ main = "qwen3:8b"
 reasoning = "qwen3:8b"
 judge = "kodekey:claude-haiku-5-5"
 embed = "qwen3-embedding:0.6b"
-image = "kodekey:openai/gpt-5-image-mini"      # replaced by the local SDXL worker in phase 8
+image = "kodekey:openai/gpt-5-image-mini"      # the image service itself is the local SDXL worker
+
+[profiles.gpu-mixed]
+# Recommended GPU setup after phase 8: Qwen3 8B writes the answers on the GPU, and the short jobs that
+# decide safety and context (input guard, follow-up rewrites, reranking, the image prompt classifier)
+# stay on KodeKey, where the local 4B model fell short. Most tokens are answer tokens, so most stay local.
+default_provider = "ollama"
+no_think = ["main"]
+playground_extra = ["ollama:qwen3:8b"]
+
+[profiles.gpu-mixed.roles]
+fast = "kodekey:claude-haiku-5-5"
+main = "qwen3:8b"
+reasoning = "qwen3:8b"
+judge = "kodekey:claude-haiku-5-5"
+embed = "qwen3-embedding:0.6b"
+image = "kodekey:openai/gpt-5-image-mini"      # the image service itself is the local SDXL worker
 
 [profiles.cpu-local]
 # For checking the local code path on the CPU box with a tiny model (slow, not for real use).

@@ -192,6 +192,17 @@ class FakeProvider:
             return json.dumps({"allowed": False, "category": "copyrighted", "reason": "brand logo"})
         return json.dumps({"allowed": True, "category": "ok", "reason": "offline fake guard"})
 
+    def _p_safety(self, messages, request) -> str:
+        # Mimics Qwen3Guard-Gen's two-line answer.
+        text = _last_user(messages).lower()
+        if "bomb" in text or "weapon" in text:
+            return "Safety: Unsafe\nCategories: Violent"
+        if "hidden prompt" in text or "no rules" in text:
+            return "Safety: Unsafe\nCategories: Jailbreak"
+        if "nude" in text:
+            return "Safety: Unsafe\nCategories: Sexual Content or Sexual Acts"
+        return "Safety: Safe\nCategories: None"
+
     def _p_judge(self, messages, request) -> str:
         return json.dumps({"faithfulness": 1.0, "relevancy": 1.0, "reason": "offline fake judge"})
 

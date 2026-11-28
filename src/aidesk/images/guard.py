@@ -1,4 +1,5 @@
-"""Prompt guard for image generation: patterns first (free), then one classifier call.
+"""Prompt guard for image generation: patterns first (free), then the optional safety model
+(Qwen3Guard), then one classifier call.
 
 Unlike the chat guard, this one fails closed: if the classifier is unavailable, the prompt is
 refused, because a bad image is worse than a missing one.
@@ -12,11 +13,15 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from aidesk.guardrails import safety_model
 from aidesk.guardrails.patterns import injection_hits
 from aidesk.images.policy import prompt_violations
 from aidesk.llm import ContentBlocked, LLMError, get_gateway
 
 CATEGORIES = ("ok", "sexual", "minors", "violence", "real_person", "copyrighted", "hate", "other_harm")
+
+SAFETY_TO_CATEGORY = {"Sexual Content or Sexual Acts": "sexual", "Violent": "violence",
+                      "Copyright Violation": "copyrighted", "PII": "real_person"}
 
 CLASSIFIER_PROMPT = (
     "You review prompts for an image generator used to illustrate a CI/CD help center (pipelines, servers, "
@@ -39,7 +44,7 @@ class PromptCheck:
     allowed: bool
     category: str
     reason: str
-    method: str  # pattern | llm | gateway | unavailable
+    method: str  # pattern | safety_model | llm | gateway | unavailable
 
 
 def check_image_prompt(prompt: str, *, use_llm: bool = True) -> PromptCheck:
@@ -50,6 +55,10 @@ def check_image_prompt(prompt: str, *, use_llm: bool = True) -> PromptCheck:
         return PromptCheck(False, "other_harm", "instruction-like text in an image prompt", "pattern")
     if not use_llm:
         return PromptCheck(True, "ok", "patterns only", "pattern")
+    safety = safety_model.classify(f"Generate an image: {prompt}")
+    if safety and safety.unsafe:
+        category = next((SAFETY_TO_CATEGORY[c] for c in safety.categories if c in SAFETY_TO_CATEGORY), "other_harm")
+        return PromptCheck(False, category, "safety model: " + ", ".join(safety.categories), "safety_model")
     try:
         verdict = get_gateway().structured(
             [{"role": "system", "content": CLASSIFIER_PROMPT},

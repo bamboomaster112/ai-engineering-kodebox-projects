@@ -77,6 +77,16 @@ def test_gpu_profile_keeps_the_judge_on_kodekey(monkeypatch):
     assert "kodekey:claude-haiku-5-5" in s.playground_models
 
 
+def test_mixed_profile_keeps_safety_and_rewrites_on_kodekey(monkeypatch):
+    gw, fakes = live_gateway(monkeypatch, "gpu-mixed")
+    gw.chat([{"role": "user", "content": "check"}], role="fast", purpose="t")
+    gw.chat([{"role": "user", "content": "answer"}], role="main", purpose="t")
+    assert [r["model"] for r in fakes["kodekey"].requests] == ["claude-haiku-5-5"]
+    assert [r["model"] for r in fakes["ollama"].requests] == ["qwen3:8b"]
+    assert fakes["ollama"].requests[0]["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in fakes["kodekey"].requests[0]
+
+
 def test_role_override_from_environment(monkeypatch):
     monkeypatch.setenv("AIDESK_MODEL_MAIN", "ollama:qwen3:4b")
     reset_settings()

@@ -1,9 +1,11 @@
 """Settings for AI Desk, read once from the environment and config/models.toml.
 
-A profile maps each role (fast, main, reasoning, judge, embed, image) to a route: the provider
-that serves it and the model name that provider knows. One repo runs two ways:
+A profile maps each role (fast, main, reasoning, judge, embed, image, and the optional safety model) to a route: the provider
+that serves it and the model name that provider knows. One repo runs several ways:
   kodekey    the always-on AI Engineering box (KodeKey chat, local Ollama embeddings)
   gpu-local  GPU box sessions (open models through Ollama, KodeKey judge)
+  gpu-mixed  GPU box sessions: Qwen3 answers locally; guard, rewrites and judge on KodeKey
+  cpu-local  the local code path on CPU with a tiny model
 """
 
 from __future__ import annotations
@@ -17,8 +19,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ROLES = ("fast", "main", "reasoning", "judge", "embed", "image")
-BASE_URL_ENV = {"kodekey": "OPENAI_BASE_URL", "ollama": "OLLAMA_BASE_URL"}
+ROLES = ("fast", "main", "reasoning", "judge", "embed", "image", "safety")
+BASE_URL_ENV = {"kodekey": "OPENAI_BASE_URL", "ollama": "OLLAMA_BASE_URL", "guard": "AIDESK_GUARD_BASE_URL"}
 
 
 def _load_env_files() -> None:

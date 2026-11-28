@@ -3,7 +3,8 @@
     ~/aidesk-gpu/venv/bin/python setup/lora/train.py
 
 The base model comes from Qwen's own Hugging Face organisation (Apache-2.0) and is quantized to 4 bit
-on load. T4s have no bf16, so training runs in fp16. Checkpoints are written every 20 steps, and a
+on load. `use_exact_model_name=True` matters: without it Unsloth silently swaps in its own
+pre-quantized copy from the unsloth organisation. T4s have no bf16, so training runs in fp16. Checkpoints are written every 20 steps, and a
 re-run resumes from the last one, so an interrupted session loses little work.
 """
 
@@ -34,7 +35,8 @@ def main() -> None:
 
     rows = [json.loads(line) for line in args.data.read_text().splitlines() if line.strip()]
     train = [r for r in rows if r["split"] == "train"]
-    model, tokenizer = FastLanguageModel.from_pretrained(args.base, max_seq_length=2048, load_in_4bit=True, dtype=None)
+    model, tokenizer = FastLanguageModel.from_pretrained(args.base, max_seq_length=2048, load_in_4bit=True, dtype=None,
+        use_exact_model_name=True)
     model = FastLanguageModel.get_peft_model(
         model, r=args.rank, lora_alpha=args.rank, lora_dropout=0, bias="none",
         target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],

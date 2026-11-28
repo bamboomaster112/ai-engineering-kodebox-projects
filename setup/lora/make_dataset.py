@@ -1,13 +1,20 @@
 """Write a small QLoRA training set for the support bot's answer style, with local Qwen3 only.
 
-    AIDESK_PROFILE=gpu-local uv run python setup/lora/make_dataset.py
+    AIDESK_PROFILE=gpu-local uv run python setup/lora/make_dataset.py --out var/lora/dataset-v2.jsonl
 
 Hosted providers' terms forbid using their outputs to train other models, so this refuses to run
 unless the "main" role is served by Ollama. For every help-center section the local model writes two
-questions the section answers and one it does not, then a reference answer in AI Desk's style
-(2 to 5 sentences, each fact cited like [1], or an honest "could not find it" when the sources do not
-cover it). Each example gets a distractor section from another article as source [2]. Articles are
-split into train and held-out sets, so the evaluation only uses articles the adapter never saw.
+questions the section answers and up to two related ones it does not. Each example gets a distractor
+section from another article as source [2].
+
+  answerable:   the local model writes the reference answer in AI Desk's style (2 to 5 sentences,
+                every fact cited); answers that break the style are dropped.
+  unanswerable: the local model first confirms the sources do not answer it, then the example gets the
+                bot's fixed abstention (v1 asked the model to abstain, and it usually answered anyway,
+                so the style filter dropped almost all of them and the adapter never learned it).
+
+Articles are split into train and held-out sets, so the evaluation only uses articles the adapter
+never saw.
 """
 
 from __future__ import annotations
@@ -28,13 +35,18 @@ from aidesk.llm import LLMError, get_gateway
 from aidesk.rag.chunking import chunk_document, load_documents
 
 STYLE_SYSTEM = ANSWER_SYSTEM.split("\nInternal marker")[0]
-HELD_OUT = {"rate-limits-status", "sso-saml", "support-sla"}
+HELD_OUT = {"rate-limits-status", "sso-saml", "support-sla", "refunds-cancellation"}
+ABSTAIN_ANSWER = "I could not find that in the help center. I can open a support ticket so a person can check."
 CITE = re.compile(r"\[(\d{1,2})\]")
 
 
 class Questions(BaseModel):
     answerable: list[str] = Field(min_length=1, max_length=3)
-    unanswerable: str
+    unanswerable: list[str] = Field(min_length=1, max_length=3)
+
+
+class Coverage(BaseModel):
+    answered: bool
 
 
 def user_message(sources: list[dict], question: str) -> str:
@@ -50,11 +62,25 @@ def make_questions(chunk) -> Questions | None:
             [{"role": "user", "content":
               "Write questions a customer of Brightwave CI (a hosted CI/CD service) might ask.\n"
               "answerable: two questions this help-center passage fully answers, in different wording and tone "
-              "(one casual, one precise).\nunanswerable: one related question the passage does NOT answer.\n"
+              "(one casual, one precise).\nunanswerable: two related questions on the same topic that the passage "
+              "does NOT answer (a detail, option or feature it never mentions).\n"
               f"<passage title=\"{html.escape(chunk.title)}\">{html.escape(chunk.text)}</passage>"}],
             Questions, role="main", purpose="lora_questions", max_tokens=800)
     except LLMError:
         return None
+
+
+def sources_answer(sources: list[dict], question: str) -> bool | None:
+    """True if the sources state the answer; None if the check failed."""
+    try:
+        out = get_gateway().structured(
+            [{"role": "user", "content": "Do these sources state the answer to the question? answered is true only "
+              "if a sentence in the sources gives the answer; related information is not enough.\n"
+              + user_message(sources, question)}],
+            Coverage, role="main", purpose="lora_coverage", max_tokens=200)
+    except LLMError:
+        return None
+    return out.answered
 
 
 def make_answer(sources: list[dict], question: str) -> str:
@@ -94,16 +120,17 @@ def main() -> None:
         if qs is None:
             continue
         others = [c for c in chunks if c.doc_id != chunk.doc_id]
-        for q, answerable in [*((q, True) for q in qs.answerable[:2]), (qs.unanswerable, False)]:
+        for q, answerable in [*((q, True) for q in qs.answerable[:2]), *((q, False) for q in qs.unanswerable[:2])]:
             distractor = rng.choice(others)
             main_src = {"title": chunk.title, "section": chunk.section, "text": chunk.text}
             other_src = {"title": distractor.title, "section": distractor.section, "text": distractor.text}
-            # The unanswerable question gets only the distractor-free pair it cannot be answered from.
-            sources = [main_src, other_src]
+            sources = [main_src, other_src]  # the related passage is there: stretching it is the failure mode
             jobs.append((chunk.doc_id, q, answerable, sources))
 
     def run(job):
         doc_id, q, answerable, sources = job
+        if not answerable:
+            return job, ABSTAIN_ANSWER if sources_answer(sources, q) is False else ""
         try:
             return job, make_answer(sources, q)
         except LLMError:
@@ -114,6 +141,7 @@ def main() -> None:
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     kept = {"train": 0, "heldout": 0}
+    abstentions = {"train": 0, "heldout": 0}
     dropped = 0
     with args.out.open("w") as fh:
         for (doc_id, q, answerable, sources), answer in answered:
@@ -122,11 +150,13 @@ def main() -> None:
                 continue
             split = "heldout" if doc_id in HELD_OUT else "train"
             kept[split] += 1
+            abstentions[split] += not answerable
             fh.write(json.dumps({"split": split, "doc_id": doc_id, "answerable": answerable, "question": q,
                                  "messages": [{"role": "system", "content": STYLE_SYSTEM},
                                               {"role": "user", "content": user_message(sources, q)},
                                               {"role": "assistant", "content": answer}]}) + "\n")
-    print(json.dumps({"chunks": len(chunks), "questions": len(jobs), "kept": kept, "dropped": dropped,
+    print(json.dumps({"chunks": len(chunks), "questions": len(jobs), "kept": kept, "abstentions": abstentions,
+                      "dropped": dropped,
                       "model": str(settings.route_for("main")), "out": str(args.out)}))
 
 

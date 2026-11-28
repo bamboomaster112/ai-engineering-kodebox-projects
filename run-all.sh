@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build, test and validate AI Desk end to end on the KodeBox, then print a PASS/FAIL table.
-#   ./run-all.sh              everything (spends roughly 130k KodeKey tokens on a cold cache, far less on re-runs)
+#   ./run-all.sh              everything (spends roughly 300k KodeKey tokens on a cold cache, far less on re-runs)
 #   ./run-all.sh --offline    only the free steps (setup, offline tests, lint and security scans)
 #   ./run-all.sh --probe      also re-run the KodeKey model probe (about 2k tokens)
 set -uo pipefail
@@ -14,7 +14,11 @@ for arg in "$@"; do
     *) echo "unknown option: $arg"; exit 2 ;;
   esac
 done
-export AIDESK_DAILY_TOKEN_CAP="${AIDESK_DAILY_TOKEN_CAP:-250000}"
+export AIDESK_DAILY_TOKEN_CAP="${AIDESK_DAILY_TOKEN_CAP:-600000}"
+# Use the local tools when they are running (setup/start-services.sh starts them).
+up() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+if up 8090; then export AIDESK_SEARCH="${AIDESK_SEARCH:-searxng}"; fi
+if up 6006; then export OTEL_EXPORTER_OTLP_ENDPOINT="${OTEL_EXPORTER_OTLP_ENDPOINT:-http://127.0.0.1:6006}"; fi
 mkdir -p var reports/live
 LOG="reports/live/run-all.log"; : > "$LOG"
 declare -a NAMES RESULTS TIMES
@@ -38,8 +42,9 @@ step "dependency audit (pip-audit)"         bash -c 'uv export --frozen --no-dev
 if [ "$OFFLINE" -eq 0 ]; then
   [ "$PROBE" -eq 1 ] && step "KodeKey probe"  uv run python setup/probe_kodekey.py
   step "index knowledge base"               uv run aidesk ingest
+  step "retrieval gate (keyword vs hybrid)" uv run pytest -m live tests/evals/test_retrieval_evals.py -s
   step "live agents (KodeKey + web)"        uv run pytest -m live tests/live -s
-  step "support evals (quality gate)"       uv run pytest -m live tests/evals -s
+  step "support evals (quality gate)"       uv run pytest -m live tests/evals/test_evals.py -s
   step "start services (tmux)"              ./setup/start-services.sh
   step "publish /app/ via nginx"            ./setup/publish-app.sh
   step "end to end through nginx, MCP, A2A" uv run pytest -m e2e tests/e2e -s

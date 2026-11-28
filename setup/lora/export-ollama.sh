@@ -30,6 +30,18 @@ if [ ! -x "$GGUF_VENV/bin/python" ]; then
   VIRTUAL_ENV="$GGUF_VENV" uv pip install -q -r "$LLAMA_DIR/requirements/requirements-convert_hf_to_gguf.txt"
 fi
 
+# The merged model's tokenizer files were written by transformers 5, whose tokenizer_config.json the
+# converter's transformers 4 cannot read. The adapter never changes the tokenizer, so use Qwen's originals.
+"$GPU_PY" - "$RUN_DIR/merged" <<'PY'
+import shutil, sys
+from pathlib import Path
+from huggingface_hub import snapshot_download
+src = Path(snapshot_download("Qwen/Qwen3-1.7B", allow_patterns=["tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt"]))  # nosec B615 - files already in the cache from the training run
+for f in src.iterdir():
+    shutil.copy(f, Path(sys.argv[1]) / f.name)
+print("tokenizer files from Qwen/Qwen3-1.7B:", sorted(p.name for p in src.iterdir()))
+PY
+
 echo "== 3/4 convert to GGUF (q8_0)"
 GGUF="$RUN_DIR/$(echo "$NAME" | tr ':/' '--')-q8_0.gguf"
 [ -f "$GGUF" ] || "$GGUF_VENV/bin/python" "$LLAMA_DIR/convert_hf_to_gguf.py" "$RUN_DIR/merged" \

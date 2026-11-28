@@ -137,9 +137,14 @@ answer). Written by `ollama:qwen3:8b` in about 3 minutes with 4 requests in para
 ~/aidesk-gpu/venv/bin/python setup/lora/evaluate.py
 ```
 
-Qwen3-1.7B from Qwen's own organisation, quantized to 4 bit on load, LoRA rank 16 on all attention and MLP
-projections, fp16 (the T4 has no bf16), loss on the answers only, checkpoints every 20 steps so a
-re-run resumes.
+Qwen3-1.7B quantized to 4 bit, LoRA rank 16 on all attention and MLP projections, fp16 (the T4 has no
+bf16), loss on the answers only, checkpoints every 20 steps so a re-run resumes.
+
+**Correction (found in lab 09):** the plan was to quantize Qwen's own `Qwen/Qwen3-1.7B` on load, but
+Unsloth quietly replaced that name with its own pre-quantized copy,
+`unsloth/Qwen3-1.7B-unsloth-bnb-4bit` (it was in the Hugging Face cache afterwards). That copy contains
+the same Qwen weights, quantized, but it is not the owner's build that `MODELS.md` promises. The v2 run in
+lab 09 passes `use_exact_model_name=True`, so Unsloth uses `Qwen/Qwen3-1.7B` itself.
 
 **Training result:** 28 steps over 2 epochs in 36 seconds; training loss fell from 1.58 to 0.18 (mean 0.55).
 The adapter is in `var/lora/qwen3-1.7b-support/adapter` on the GPU box (about 70 MB; it is not in Git).

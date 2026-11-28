@@ -58,27 +58,33 @@ def main() -> None:
         return {"answer": row.get("answer", ""), "cited": row.get("cited", []), "tokens": row.get("tokens"),
                 "model_seconds": (row.get("model_ms") or 0) / 1000}
 
-    def score(name: str):
-        def evaluator(input) -> float:  # noqa: A002
-            row = by_id.get(input["id"], {})
-            if name == "correct":
-                if "ok_abstain" in row:
-                    return float(row["ok_abstain"])
-                return float(bool(row.get("hit") and row.get("fact") and row.get("cited_expected")))
-            value = row.get(name)
-            return float(value) if value is not None else 1.0
-        evaluator.__name__ = name
-        return evaluator
+    def value(input, key: str) -> float:  # noqa: A002
+        v = by_id.get(input["id"], {}).get(key)
+        return float(v) if v is not None else 1.0  # not graded (abstention cases) counts as fine
+
+    # Phoenix names each evaluator after its function, so each score gets its own function.
+    def correct(input) -> float:  # noqa: A002
+        row = by_id.get(input["id"], {})
+        if "ok_abstain" in row:
+            return float(row["ok_abstain"])
+        return float(bool(row.get("hit") and row.get("fact") and row.get("cited_expected")))
+
+    def faithfulness(input) -> float:  # noqa: A002
+        return value(input, "faithfulness")
+
+    def relevancy(input) -> float:  # noqa: A002
+        return value(input, "relevancy")
 
     experiment = client.experiments.run_experiment(
         dataset=dataset,
         task=task,
-        evaluators=[score("correct"), score("faithfulness"), score("relevancy")],
+        evaluators=[correct, faithfulness, relevancy],
         experiment_name=f"{summary.get('profile', 'kodekey')} {report['when'][:16]}",
         experiment_description=json.dumps({k: summary[k] for k in summary if k != "routes"}),
         experiment_metadata={"routes": summary.get("routes", {}), "when": report["when"]},
     )
-    print(f"recorded experiment for profile {summary.get('profile')}: {experiment}")
+    ident = experiment.get("experiment_id") if isinstance(experiment, dict) else getattr(experiment, "id", "")
+    print(f"recorded experiment {ident} for profile {summary.get('profile')} on dataset {DATASET}")
 
 
 if __name__ == "__main__":

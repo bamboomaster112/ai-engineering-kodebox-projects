@@ -56,7 +56,13 @@ What the script does:
 Ollama is the one service here that runs under systemd, because its official installer creates the
 unit. Everything AI Desk starts itself still runs as your user in tmux.
 
-RESULTS_STEP2
+**Result on the box (28 November 2026):** Ollama 0.40.19, listening on `127.0.0.1:11434` only (its model
+runners, `llama-server`, also use loopback ports).
+
+| Model | ID | Size |
+|---|---|---|
+| qwen3-embedding:0.6b | ac6da0dfba84 | 639 MB |
+| qwen3:0.6b | 7df6b6e09427 | 522 MB |
 
 ## Step 3: Rebuild the index with vectors
 
@@ -79,7 +85,8 @@ How the vectors are made:
 - **Fallback.** If Ollama is down at query time, the vector step is skipped with a note in the trace
   and keyword search answers alone.
 
-RESULTS_STEP3
+**Result:** 15 articles, 44 chunks, `"dense": true`, in 82 seconds on 2 vCPU (while another install was
+running). Embedding a query takes well under a second.
 
 ## Step 4: Compare keyword and hybrid search
 
@@ -92,7 +99,22 @@ twice, keyword only and keyword plus vectors, and reports recall@5 (share of the
 the top 5) and MRR (1 / rank of the first expected article). Query rewrites are cached after the first
 run and query vectors are local, so re-runs cost almost nothing.
 
-RESULTS_STEP4
+**Result** (43 answerable questions; first stage only, before the reranker):
+
+| Mode | With LLM query rewrites: recall@5 | MRR | Without rewrites: recall@5 | MRR |
+|---|---|---|---|---|
+| Keyword (BM25) | 1.000 | 0.973 | 0.965 | 0.965 |
+| Hybrid (BM25 + vectors) | 1.000 | 0.984 | **1.000** | 0.970 |
+
+Without rewrites, keyword search missed "my container keeps getting OOM-killed halfway through the build"
+completely (no word in common with the exit-code-137 article) and found only one of the two articles for
+"a token and a database password were printed in a job log". Hybrid search found every expected article
+in both cases. LLM rewrites had been covering that gap at the cost of one model call per question.
+
+**Change made from this result:** query rewrites are now automatic (`[retrieval] query_expansion = "auto"`):
+used only when the index has no vectors. With vectors on, each question saves one model call. Set
+`AIDESK_QUERY_EXPANSION=on` to bring them back. The full eval gate (step 6) checks that answers did not
+get worse.
 
 ## Step 5: Phoenix and SearXNG
 
@@ -114,7 +136,23 @@ SearXNG (127.0.0.1:8090) when they are installed, and passes two settings to the
 - **SearXNG** has the JSON API on, the image proxy off, the public-instance limiter off, and a random
   secret key. When it fails or returns nothing, AI Desk falls back to ddgs.
 
-RESULTS_STEP5
+**Result:** Phoenix 22.1.0 and SearXNG installed; the SearXNG smoke test returned 20 results.
+`start-services.sh` brought up `phoenix 6006`, `searxng 8090`, `ollama 11434`, and the app on 8000 to 8002.
+
+Checks:
+- Listening sockets: every new service is on 127.0.0.1. Phoenix's gRPC receiver is on
+  `[::ffff:127.0.0.1]:4317`, an IPv4-mapped loopback address, so it is local only too.
+- Through nginx: `/phoenix/` answers 200 with the login and 401 without; `/app/` is unchanged.
+- One support question sent through the API showed up in Phoenix (`setup/phoenix_check.py`) as a CHAIN span
+  (`api.support.chat`), an EMBEDDING span (the query vector), a RETRIEVER span with the passages and
+  scores, and three LLM spans (guard, rerank, answer) with token counts. There was no query-rewrite call,
+  as intended now that vectors are on.
+- That question was the paraphrase keyword search had missed ("my container keeps getting OOM-killed"):
+  the answer explained exit code 137 and bigger runners, and cited `troubleshooting-builds`.
+
+Note on tmux: `tmux kill-session -t setup` also matches a session called `setup2` when `setup` itself no
+longer exists (tmux falls back to a prefix match). That killed an install here. The service scripts now
+use exact targets (`-t =aidesk`), so stopping the app can never stop `aidesk-tools`.
 
 ## Step 6: The harder eval gate
 
@@ -168,7 +206,12 @@ AIDESK_PROFILE=cpu-local uv run aidesk models
 AIDESK_PROFILE=cpu-local uv run aidesk ask "How long are artifacts kept by default?"
 ```
 
-RESULTS_STEP8
+**Result:** the `cpu-local` profile routed fast, main and reasoning to `ollama:qwen3:0.6b` and kept the
+judge on KodeKey. The question took 62 seconds on 2 vCPU and came back as "Artifacts are kept for 30 days
+by default [1]", citing `caching-artifacts`. The ledger showed one call each for guard (411 tokens), rerank
+(902) and answer (477): the native `json_schema` replies parsed on the first try, and the small token
+counts show `reasoning_effort: "none"` kept Qwen3 from thinking first. The quality of a 0.6B model is not
+the point here; the plumbing is, and it works before any GPU hour is spent.
 
 ## Step 9: Everything from a fresh clone
 

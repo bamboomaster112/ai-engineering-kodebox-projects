@@ -51,6 +51,7 @@ def test_ui_and_health(http):
     h = http.get("api/health").json()
     print("\nHEALTH", h)
     assert h["provider"] == "kodekey" and h["kb"]["documents"] >= 13
+    assert h["profile"] == "kodekey"
 
 
 def test_support_through_nginx(http):
@@ -96,3 +97,37 @@ def test_a2a_agent_card_and_task():
     out = asyncio.run(ask_async("http://127.0.0.1:8002", RESEARCH_Q))
     print("\nA2A", out["state"], out["progress"][:6])
     assert out["state"] == "TASK_STATE_COMPLETED" and "## Sources" in out["report"]
+
+
+def up(port: int) -> bool:
+    try:
+        httpx.get(f"http://127.0.0.1:{port}/", timeout=3)
+        return True
+    except httpx.HTTPError:
+        return False
+
+
+def test_hybrid_index_and_local_embeddings(http):
+    h = http.get("api/health").json()
+    if not up(11434):
+        pytest.skip("Ollama is not running: keyword search only")
+    assert h["kb"]["dense"] is True and h["routes"]["embed"].startswith("ollama:")
+
+
+def test_phoenix_is_behind_the_login():
+    if not up(6006):
+        pytest.skip("Phoenix is not running")
+    root = BASE.split("/app/")[0]
+    assert httpx.get(f"{root}/phoenix/", timeout=10).status_code == 401
+    page = httpx.get(f"{root}/phoenix/", auth=creds(), timeout=30)
+    assert page.status_code == 200 and "Phoenix" in page.text
+
+
+def test_searxng_answers_locally():
+    if not up(8090):
+        pytest.skip("SearXNG is not running")
+    from aidesk.web.search import _searxng
+
+    results = _searxng("Model Context Protocol", 5)
+    print("\nSEARXNG", [r.url for r in results])
+    assert results and all(r.url.startswith("http") for r in results)

@@ -130,6 +130,35 @@ def test_truncated_empty_reply_is_retried_with_a_bigger_budget():
     assert rows[0]["calls"] == 2  # both attempts are booked
 
 
+def test_reply_cut_off_a_few_words_in_is_retried():
+    class FewWords(ScriptedProvider):
+        def complete(self, request, purpose):
+            self.calls += 1
+            if self.calls == 1:  # 246 tokens billed, ten words shown: the rest went to hidden thinking
+                return {"model": request["model"], "finish_reason": "length",
+                        "message": {"role": "assistant", "content": "Continuous Integration (CI) is the practice of"},
+                        "usage": {"prompt_tokens": 17, "completion_tokens": 246}}
+            return {"model": request["model"], "message": {"role": "assistant", "content": "CI merges and tests often."},
+                    "finish_reason": "stop", "usage": {"prompt_tokens": 17, "completion_tokens": 300}}
+
+    provider = FewWords([])
+    r = Gateway(provider=provider).chat([{"role": "user", "content": "explain CI"}], max_tokens=250, purpose="t")
+    assert provider.calls == 2 and r.text == "CI merges and tests often."
+
+
+def test_reply_that_used_its_budget_on_text_is_not_retried():
+    class LongText(ScriptedProvider):
+        def complete(self, request, purpose):
+            self.calls += 1
+            return {"model": request["model"], "finish_reason": "length",
+                    "message": {"role": "assistant", "content": "word " * 200},
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 250}}
+
+    provider = LongText([])
+    r = Gateway(provider=provider).chat([{"role": "user", "content": "write a lot"}], max_tokens=250, purpose="t")
+    assert provider.calls == 1 and r.finish_reason == "length"
+
+
 def test_cut_off_replies_are_not_cached(tmp_path):
     class AlwaysCut(ScriptedProvider):
         def complete(self, request, purpose):

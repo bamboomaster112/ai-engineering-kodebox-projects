@@ -22,6 +22,7 @@ class RunResult:
     completion_tokens: int = 0
     cached: bool = False
     error: str | None = None
+    cut_off: bool = False  # stopped by the max-tokens limit
 
 
 class PlaygroundError(ValueError):
@@ -44,7 +45,8 @@ def _one(model: str, run: int, messages, temperature, top_p, max_tokens) -> RunR
             # Reusing a cached reply hides sampling differences, so only cache deterministic calls.
             cache=temperature == 0 and run == 1,
         )
-        return RunResult(model, run, r.text, r.latency_ms, r.usage.prompt_tokens, r.usage.completion_tokens, r.cached)
+        return RunResult(model, run, r.text, r.latency_ms, r.usage.prompt_tokens, r.usage.completion_tokens, r.cached,
+                         cut_off=r.finish_reason == "length")
     except (LLMError, BudgetExceeded) as err:
         return RunResult(model, run, error=str(err)[:300])
 

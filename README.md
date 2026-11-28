@@ -95,6 +95,8 @@ PASS/FAIL table.
 Day to day:
 ```bash
 ./setup/start-services.sh            # api :8000, mcp :8001, a2a :8002 in tmux "aidesk"; Phoenix and SearXNG in "aidesk-tools"
+AIDESK_DAILY_TOKEN_CAP=300000 ./setup/start-services.sh   # the app's daily KodeKey cap (default 150,000)
+                                     # counts eval runs too; it resets at 00:00 UTC
 ./setup/stop-services.sh             # add --all to stop Phoenix and SearXNG too
 uv run aidesk models                 # active profile: which provider and model serve each role
 uv run aidesk eval-retrieval         # recall@5 and MRR, keyword vs hybrid

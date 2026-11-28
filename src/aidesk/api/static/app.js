@@ -241,7 +241,7 @@ $("#pg-form").addEventListener("submit", async (ev) => {
     $("#pg-results").innerHTML = out.results.map((r) => `<div class="result ${r.error ? "err" : ""}">
       <header><strong>${esc(r.model)}${out.settings.runs > 1 ? ` · run ${r.run}` : ""}</strong>
       <span class="muted">${r.latency_ms} ms · ${r.prompt_tokens}+${r.completion_tokens} tok${r.cached ? " · cached" : ""}</span></header>
-      <div class="text">${esc(r.error || r.text)}</div></div>`).join("");
+      <div class="text">${esc(r.error || r.text)}</div>${r.cut_off && !r.error ? `<div class="muted">Cut off by the max-tokens limit; raise Max tokens to see the rest.</div>` : ""}</div>`).join("");
   } catch (e) { $("#pg-summary").textContent = e.message; }
   finally { busy(btn, false); }
 });

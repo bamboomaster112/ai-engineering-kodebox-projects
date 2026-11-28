@@ -49,10 +49,15 @@ def _parse_tool_calls(message: dict[str, Any]) -> list[ToolCall]:
 MAX_RETRY_TOKENS = 8000
 
 
-def _truncated_empty(response: dict[str, Any]) -> bool:
+def _cut_off_by_thinking(response: dict[str, Any]) -> bool:
+    """Cut off by max_tokens while hidden thinking used most of the budget: no text at all, or a few words
+    for far more completion tokens than they could cost (about 4 characters a token)."""
     message = response.get("message", {})
-    return response.get("finish_reason") == "length" and not (message.get("content") or "").strip() \
-        and not message.get("tool_calls")
+    if response.get("finish_reason") != "length" or message.get("tool_calls"):
+        return False
+    text = (message.get("content") or "").strip()
+    billed = int((response.get("usage") or {}).get("completion_tokens") or 0)
+    return not text or (billed >= 64 and len(text) / 4 < 0.25 * billed)
 
 
 def _cacheable(response: dict[str, Any]) -> bool:
@@ -202,9 +207,10 @@ class Gateway:
                 self.ledger.check(_estimate_tokens(request), self._metered(route), run_id, scope_cap)
                 response, cached = provider.complete(request, purpose), False
                 usage = Usage(**response.get("usage", {}))
-                if _truncated_empty(response) and request["max_tokens"] < MAX_RETRY_TOKENS:
+                if _cut_off_by_thinking(response) and request["max_tokens"] < MAX_RETRY_TOKENS:
                     # Some models think before answering, and hidden thinking counts against max_tokens.
-                    # A reply cut off before any text gets one retry with a larger budget.
+                    # A reply cut off before its text could start (or a few words in) gets one retry
+                    # with a larger budget.
                     self._record(model, purpose, usage, False, started, run_id, pname)
                     request = {**request, "max_tokens": min(request["max_tokens"] * 3, MAX_RETRY_TOKENS)}
                     span.set_attribute("llm.retried_after_truncation", True)

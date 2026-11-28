@@ -103,7 +103,14 @@ purpose-built guard model (Qwen3Guard); and give the abstention rule a few examp
 ./setup/install-gpu-extras.sh     # ~/aidesk-gpu/venv: Unsloth (torch, transformers, peft, trl), diffusers
 ```
 
-RESULTS_STEP3
+**Result:** torch 2.14.1 built for CUDA 13.0 sees the Tesla T4; diffusers 0.43.0, transformers 5.17.0,
+Unsloth 2026.11.12. While the eval gate kept the GPU busy, `setup/prefetch-gpu-models.py` downloaded the
+weights (network only): SDXL base fp16 files 6.94 GB in 27 s, the fp16-fix VAE 0.33 GB, Qwen3-1.7B 4.08 GB.
+
+**What the first training attempts caught.** Unsloth compiles its kernels with Triton, and Triton builds a
+small C launcher at run time. The GPU image has no C compiler (`Failed to find C compiler`), and after
+installing `gcc`, no Python headers (`Python.h: No such file or directory`). `install-gpu-extras.sh` now
+installs `gcc`, `libc6-dev` and `python3.12-dev` when they are missing.
 
 ## Step 4: Training data from local Qwen3
 
@@ -118,7 +125,9 @@ reference answer in AI Desk's style, with a distractor section from another arti
 Answers that break the style (no citation, a citation to a source that does not exist, or a refusal
 that should have been an answer) are dropped. Three articles are held out for evaluation.
 
-RESULTS_STEP4
+**Result:** 42 sections, 126 questions; 73 training examples and 18 held-out examples kept, 35 dropped by
+the style checks (mostly answers without a citation, or "not found" answers to questions the section did
+answer). Written by `ollama:qwen3:8b` in about 3 minutes with 4 requests in parallel.
 
 ## Step 5: QLoRA training
 
@@ -132,7 +141,25 @@ Qwen3-1.7B from Qwen's own organisation, quantized to 4 bit on load, LoRA rank 1
 projections, fp16 (the T4 has no bf16), loss on the answers only, checkpoints every 20 steps so a
 re-run resumes.
 
-RESULTS_STEP5
+**Training result:** 28 steps over 2 epochs in 36 seconds; training loss fell from 1.58 to 0.18 (mean 0.55).
+The adapter is in `var/lora/qwen3-1.7b-support/adapter` on the GPU box (about 70 MB; it is not in Git).
+
+**Evaluation on the 18 held-out examples** (three articles the adapter never saw):
+
+| | Base Qwen3-1.7B | With the QLoRA adapter |
+|---|---|---|
+| Style correct overall | 0.833 | 0.889 |
+| Answerable questions: cites [1]/[2] only, no refusal, 1 to 5 sentences | 0.938 | 1.00 |
+| Unanswerable questions: says it could not find it | 0 of 2 | 0 of 2 |
+| Mean sentences per answer | 2.62 | 1.69 |
+| Seconds per answer (greedy, 4-bit, T4) | 0.85 | 0.61 |
+
+What it shows: 36 seconds of training on 73 examples taught a 1.7B model the citation format and the
+house brevity. It did not teach abstaining: the style filter had dropped most of the would-be abstention
+examples (the 8B teacher answered them instead), and there were only two in the held-out set. The next
+iteration needs deliberately unanswerable questions with a fixed "could not find it" answer, and a
+larger held-out set. Serving the adapter through Ollama needs a GGUF conversion (llama.cpp), which this
+session did not do; the evaluation runs it through Unsloth and transformers.
 
 ## Step 6: The image service
 

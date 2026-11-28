@@ -5,11 +5,11 @@
 set -euo pipefail
 VENV="$HOME/aidesk-gpu/venv"
 mkdir -p "$HOME/aidesk-gpu"
-# Triton (used by Unsloth's kernels) compiles small C launchers at run time against the Python
-# headers, and the GPU image has neither a C compiler nor the headers.
-if ! command -v gcc >/dev/null 2>&1 || [ ! -f /usr/include/python3.12/Python.h ]; then
-  echo "== installing gcc and the Python headers for Triton"
-  sudo apt-get update -qq && sudo apt-get install -y -qq gcc libc6-dev python3.12-dev >/dev/null
+# The GPU image is minimal. Triton (Unsloth's kernels) compiles small C launchers at run time against
+# the Python headers, and OpenCV (pulled in by SDXL's invisible watermark) needs libGL and GLib.
+if ! command -v gcc >/dev/null 2>&1 || [ ! -f /usr/include/python3.12/Python.h ] || ! ldconfig -p | grep -q libGL.so.1; then
+  echo "== installing gcc, Python headers, libGL and GLib"
+  sudo apt-get update -qq && sudo apt-get install -y -qq gcc libc6-dev python3.12-dev libgl1 libglib2.0-0 >/dev/null
 fi
 [ -x "$VENV/bin/python" ] || uv venv -q --python 3.12 "$VENV"
 echo "== unsloth, torch and friends (a few minutes)"

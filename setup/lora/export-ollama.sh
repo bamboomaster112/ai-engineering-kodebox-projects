@@ -35,10 +35,13 @@ fi
 import shutil, sys
 from pathlib import Path
 from huggingface_hub import snapshot_download
-src = Path(snapshot_download("Qwen/Qwen3-1.7B", allow_patterns=["tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt"]))  # nosec B615 - files already in the cache from the training run
-for f in src.iterdir():
-    shutil.copy(f, Path(sys.argv[1]) / f.name)
-print("tokenizer files from Qwen/Qwen3-1.7B:", sorted(p.name for p in src.iterdir()))
+names = ["tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt"]
+src = Path(snapshot_download("Qwen/Qwen3-1.7B", allow_patterns=names))  # nosec B615 - already cached by training
+# Copy these four files by name only: the snapshot folder also lists every other file of the repo already
+# in the cache (the base weights too), and copying those would overwrite the merged model.
+for name in names:
+    shutil.copyfile(src / name, Path(sys.argv[1]) / name)
+print("tokenizer files from Qwen/Qwen3-1.7B:", names)
 PY
 
 echo "== 3/4 convert to GGUF (q8_0)"

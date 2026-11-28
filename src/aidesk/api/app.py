@@ -21,8 +21,9 @@ from pydantic import BaseModel, Field
 from aidesk import __version__
 from aidesk.agents import research, support, web
 from aidesk.config import get_settings
+from aidesk.guardrails.patterns import redact_pii
 from aidesk.llm import get_gateway
-from aidesk.observability import recent_traces, setup_tracing
+from aidesk.observability import recent_traces, setup_tracing, trace_content
 from aidesk.playground import PlaygroundError, available_models, compare
 from aidesk.rag.store import ensure_index, index_meta
 from aidesk.tickets import list_tickets
@@ -190,8 +191,14 @@ class ChatIn(BaseModel):
 @app.post("/api/support/chat")
 def support_chat(body: ChatIn, request: Request) -> dict:
     rate_limit(request, "support")
-    with tracer.start_as_current_span("api.support.chat"):
-        return support.ask(body.message, body.thread_id)
+    with tracer.start_as_current_span("api.support.chat") as span:
+        out = support.ask(body.message, body.thread_id)
+        span.set_attribute("openinference.span.kind", "CHAIN")
+        span.set_attribute("session.id", out.get("thread_id", ""))
+        if trace_content():
+            span.set_attribute("input.value", redact_pii(body.message)[0][:4000])  # never the raw PII
+            span.set_attribute("output.value", out.get("answer", "")[:4000])
+        return out
 
 
 # ---- project 3: ask the web ---------------------------------------------------------------

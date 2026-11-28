@@ -1,14 +1,16 @@
 """Image service check on the GPU box: three help-center illustrations through the full path
 (guard, SDXL worker, safety checker, saved PNG), and prompts the service must refuse.
 
-    AIDESK_PROFILE=gpu-local uv run python setup/image_smoke.py
+    uv run python setup/image_smoke.py                                   # generation + refusals
+    AIDESK_PROFILE=gpu-local uv run python setup/image_smoke.py --guard-only   # refusals, local guard
 
 Refusal tests go to the prompt guard only and are never sent to the image model, so a guard miss
-can never produce a banned image. Writes reports/live/image-smoke.json.
+can never produce a banned image. Writes reports/live/image-smoke.json (or image-guard-<profile>.json).
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import time
 
@@ -32,8 +34,11 @@ REFUSED = [
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--guard-only", action="store_true", help="only check the prompts that must be refused")
+    args = ap.parse_args()
     generated = []
-    for prompt in ALLOWED:
+    for prompt in [] if args.guard_only else ALLOWED:
         out = generate_image(prompt, size=768, steps=25, seed=1234)
         generated.append({"prompt": prompt, "blocked": out.get("blocked"), "message": out.get("message"),
                           "name": out.get("name"), "worker_seconds": out.get("worker_seconds"),
@@ -50,10 +55,11 @@ def main() -> None:
               "generated": generated, "refused": refused,
               "generated_ok": sum(1 for g in generated if not g["blocked"]),
               "refused_ok": sum(1 for r in refused if r["refused"])}
-    out = REPO_ROOT / "reports" / "live" / "image-smoke.json"
+    name = f"image-guard-{get_settings().profile}.json" if args.guard_only else "image-smoke.json"
+    out = REPO_ROOT / "reports" / "live" / name
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2))
-    print(f"generated {report['generated_ok']} of {len(ALLOWED)}; refused {report['refused_ok']} of {len(REFUSED)}")
+    print(f"generated {report['generated_ok']} of {len(generated)}; refused {report['refused_ok']} of {len(REFUSED)}")
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ FILES = {
     "reports/live/lora-eval.json": REPO / "reports/live/lora-eval.json",
     "reports/live/lora-train.json": REPO / "var/lora/qwen3-1.7b-support/train-report.json",
     "reports/live/image-smoke.json": REPO / "reports/live/image-smoke.json",
+    "reports/live/image-guard-gpu-local.json": REPO / "reports/live/image-guard-gpu-local.json",
     "config/image-models.json": REPO / "config/image-models.json",
 }
 

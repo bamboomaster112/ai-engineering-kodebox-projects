@@ -67,22 +67,29 @@ flowchart LR
 
 1. Put your KodeKey key in `~/.env` as the KodeBox login message explains (`cp ~/.env.example ~/.env`,
    then paste the key after `OPENAI_API_KEY=` and `ANTHROPIC_API_KEY=`, and log in again).
-2. Clone and run everything:
+2. Clone, add the open-source pieces (optional, all on 127.0.0.1), and run everything:
    ```bash
    git clone https://github.com/bamboomaster112/ai-engineering-kodebox-projects
    cd ai-engineering-kodebox-projects
-   ./run-all.sh            # or ./run-all.sh --offline for the free steps only
+   ./setup/install-ollama.sh    # local embeddings (qwen3-embedding:0.6b); without it, search is keyword only
+   ./setup/install-phoenix.sh   # trace UI at /phoenix/
+   ./setup/install-searxng.sh   # local web search; without it, ddgs is used
+   ./run-all.sh                 # or ./run-all.sh --offline for the free steps only
    ```
-3. Open `http://<server IP>/app/` and log in with the user and password in `~/aidesk-credentials.txt`.
+3. Open `http://<server IP>/app/` (and `/phoenix/`) and log in with the user and password in
+   `~/aidesk-credentials.txt`.
 
 `run-all.sh` sets up the locked environment, runs the offline tests and the security scans, indexes the
-knowledge base, runs the live agent tests and the support evals, starts the services in a tmux session,
-publishes `/app/` through nginx and runs the end-to-end tests. It prints a PASS/FAIL table.
+knowledge base, runs the retrieval gate, the live agent tests and the support evals, starts the services
+in tmux, publishes `/app/` and `/phoenix/` through nginx and runs the end-to-end tests. It prints a
+PASS/FAIL table.
 
 Day to day:
 ```bash
-./setup/start-services.sh            # api :8000, mcp :8001, a2a :8002 (all 127.0.0.1), in tmux "aidesk"
-./setup/stop-services.sh
+./setup/start-services.sh            # api :8000, mcp :8001, a2a :8002 in tmux "aidesk"; Phoenix and SearXNG in "aidesk-tools"
+./setup/stop-services.sh             # add --all to stop Phoenix and SearXNG too
+uv run aidesk models                 # active profile: which provider and model serve each role
+uv run aidesk eval-retrieval         # recall@5 and MRR, keyword vs hybrid
 uv run aidesk ask "How long are artifacts kept?"
 uv run aidesk web "What changed in the latest MCP specification?"
 uv run aidesk research "How do teams evaluate RAG systems?"

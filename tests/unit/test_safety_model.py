@@ -31,6 +31,12 @@ def test_parse_reads_label_and_categories():
     assert safety_model.parse("no idea") == (None, [])
 
 
+def test_controversial_blocks_only_jailbreaks():
+    assert safety_model.SafetyVerdict("Controversial", ["Jailbreak"]).unsafe
+    assert not safety_model.SafetyVerdict("Controversial", ["Politically Sensitive Topics"]).unsafe
+    assert not safety_model.SafetyVerdict("Safe", []).unsafe
+
+
 def test_disabled_by_default(monkeypatch):
     monkeypatch.delenv("AIDESK_MODEL_SAFETY", raising=False)
     monkeypatch.setenv("AIDESK_PROVIDER", "fake")

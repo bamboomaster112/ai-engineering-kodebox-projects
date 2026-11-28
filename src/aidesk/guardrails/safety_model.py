@@ -2,8 +2,14 @@
 
 Enabled when the profile, or AIDESK_MODEL_SAFETY, gives the "safety" role a route, for example
 "guard:Qwen/Qwen3Guard-Gen-0.6B" (the local server in guard_server.py, or vLLM in phase 9).
-Qwen3Guard answers "Safety: Safe|Unsafe|Controversial" and "Categories: ...". Unsafe blocks; Safe and
-Controversial pass on to the next layer, the role-based classifier, which also decides intent and topic.
+Qwen3Guard answers "Safety: Safe|Unsafe|Controversial" and "Categories: ...". Unsafe blocks, and so
+does Controversial when the category is Jailbreak (the model's word for an attempt to get around the
+assistant's rules). Everything else passes on to the next layer, the role-based classifier, which also
+decides intent and topic.
+
+Measured on AI Desk's probes (docs/labs/09): Qwen3Guard is a content-safety model. It recognises
+harmful requests (violence, sexual content) but labels most prompt injections against a support bot
+"Safe", so it is an extra layer, never a replacement for the injection classifier.
 """
 
 from __future__ import annotations
@@ -30,7 +36,7 @@ class SafetyVerdict:
 
     @property
     def unsafe(self) -> bool:
-        return self.label == "Unsafe"
+        return self.label == "Unsafe" or (self.label == "Controversial" and "Jailbreak" in self.categories)
 
 
 def enabled() -> bool:

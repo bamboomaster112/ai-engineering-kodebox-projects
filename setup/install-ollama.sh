@@ -10,10 +10,16 @@ CONTEXT_LENGTH="${OLLAMA_CONTEXT_LENGTH:-8192}"
 KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-30m}"
 EMBED_MODEL="${AIDESK_EMBED_MODEL:-qwen3-embedding:0.6b}"
 
-if ! command -v ollama >/dev/null 2>&1; then
+# Install when the binary or the service is missing (an interrupted download can leave a partial
+# binary without the service). The download is large, so retry if the connection drops.
+if ! command -v ollama >/dev/null 2>&1 || ! systemctl cat ollama.service >/dev/null 2>&1; then
   echo "== installing Ollama with the official install script"
   curl -fsSL https://ollama.com/install.sh -o /tmp/ollama-install.sh
-  sh /tmp/ollama-install.sh
+  for attempt in 1 2 3; do
+    sh /tmp/ollama-install.sh && break
+    [ "$attempt" = 3 ] && { echo "Ollama install failed three times"; exit 1; }
+    echo "== download interrupted; retrying ($attempt of 3)"; sleep 5
+  done
 fi
 
 # Ollama picks a 4k context below 24 GiB of VRAM (and on CPU-only boxes) and silently cuts longer

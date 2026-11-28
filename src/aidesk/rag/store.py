@@ -49,6 +49,18 @@ def fts_query(text: str) -> str:
     return " OR ".join(f'"{t}"' for t in terms[:24])
 
 
+def embed_signature() -> dict:
+    """What the stored vectors depend on. A change here means the index must be rebuilt."""
+    settings = get_settings()
+    route = settings.route_for("embed") if "embed" in settings.routes else None
+    return {
+        "embed_route": str(route) if route else None,
+        "embed_dimensions": settings.embed_dimensions,
+        "embed_mode": settings.embed_mode,
+        "fake": settings.provider == "fake",
+    }
+
+
 def ingest(kb_dir: Path | None = None, *, embed: str | None = None) -> dict:
     """(Re)build the index from markdown files. Returns a summary of what was indexed."""
     settings = get_settings()
@@ -86,6 +98,8 @@ def ingest(kb_dir: Path | None = None, *, embed: str | None = None) -> dict:
             "dense": vectors is not None,
             "dense_note": dense_note,
             "embed_model": settings.model_for("embed") if vectors is not None else None,
+            **embed_signature(),
+            "kb_dir": str(kb_dir),
             "ingested_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         conn.execute("INSERT OR REPLACE INTO kb_meta (key, value) VALUES ('index', ?)", (json.dumps(meta),))
@@ -98,9 +112,16 @@ def index_meta() -> dict:
     return json.loads(row[0]) if row else {"documents": 0, "chunks": 0, "dense": False}
 
 
+def index_is_current(meta: dict) -> bool:
+    """The index exists and was built with today's embedding settings (model, size, mode)."""
+    if not meta.get("chunks"):
+        return False
+    return all(meta.get(k) == v for k, v in embed_signature().items())
+
+
 def ensure_index() -> dict:
     meta = index_meta()
-    if not meta.get("chunks"):
+    if not index_is_current(meta):
         meta = ingest()
     return meta
 
@@ -131,7 +152,7 @@ def search_dense(query: str, k: int = 12) -> list[Hit]:
     if not rows:
         return []
     matrix = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows])
-    qvec = get_gateway().embed([query], purpose="query_embed")[0]
+    qvec = get_gateway().embed([query], purpose="query_embed", kind="query")[0]
     sims = matrix @ qvec
     order = np.argsort(-sims)[:k]
     return [_row_to_hit(rows[i], cosine=float(sims[i])) for i in order]

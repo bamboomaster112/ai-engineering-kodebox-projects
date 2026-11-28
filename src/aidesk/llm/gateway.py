@@ -1,7 +1,8 @@
 """The LLM gateway: every model call in AI Desk goes through here.
 
-It picks the model for a role, applies the token caps, reuses cached answers, records usage,
-and hides the difference between KodeKey and the offline fake.
+It routes each role to a provider and model (KodeKey or local Ollama, from the active profile),
+applies the token caps, reuses cached answers, records usage, and hides the difference between
+the real providers and the offline fake.
 """
 
 from __future__ import annotations
@@ -17,12 +18,13 @@ import numpy as np
 from opentelemetry import trace
 from pydantic import BaseModel, ValidationError
 
-from aidesk.config import Settings, get_settings
+from aidesk.config import Route, Settings, get_settings
 from aidesk.llm.budget import Ledger, current_run
 from aidesk.llm.cache import ResponseCache, cache_key
 from aidesk.llm.fake import FakeProvider
 from aidesk.llm.providers import OpenAICompatProvider, Provider
 from aidesk.llm.types import ChatResult, LLMError, ToolCall, Usage
+from aidesk.observability import record_llm_span
 
 T = TypeVar("T", bound=BaseModel)
 tracer = trace.get_tracer("aidesk.llm")
@@ -85,21 +87,59 @@ def extract_json(text: str) -> Any:
 class Gateway:
     def __init__(self, settings: Settings | None = None, provider: Provider | None = None):
         self.settings = settings or get_settings()
-        if provider is not None:
-            self.provider = provider
-        elif self.settings.provider == "fake":
-            self.provider = FakeProvider()
-        else:
-            self.provider = OpenAICompatProvider(self.settings.base_url, self.settings.api_key)
+        # A provider passed in (tests) or the fake mode serves every route.
+        self._fixed: Provider | None = provider
+        if provider is None and self.settings.provider == "fake":
+            self._fixed = FakeProvider()
+        self._providers: dict[str, Provider] = {}
+        self._plock = threading.Lock()
         self.cache = ResponseCache(self.settings.db_path, self.settings.cache_enabled)
-        self.ledger = Ledger(self.settings.db_path, self.settings.run_token_cap, self.settings.daily_token_cap)
+        self.ledger = Ledger(self.settings.db_path, self.settings.run_token_cap, self.settings.daily_token_cap,
+                             metered={n for n in self.settings.providers if self.settings.is_metered(n)})
 
     @property
     def provider_name(self) -> str:
-        return getattr(self.provider, "name", "custom")
+        """The default provider's name (or the fixed one in tests and fake mode)."""
+        if self._fixed is not None:
+            return getattr(self._fixed, "name", "custom")
+        return self.settings.default_provider
+
+    @property
+    def provider(self) -> Provider:
+        return self.provider_for(self.settings.default_provider)
+
+    def provider_for(self, name: str) -> Provider:
+        if self._fixed is not None:
+            return self._fixed
+        with self._plock:
+            if name not in self._providers:
+                cfg = self.settings.providers.get(name)
+                if cfg is None:
+                    raise LLMError(f"unknown provider {name!r}; configure it under [providers] in models.toml")
+                self._providers[name] = OpenAICompatProvider(cfg.base_url, cfg.api_key, name=name,
+                                                             needs_key=cfg.needs_key)
+            return self._providers[name]
+
+    def _name_for(self, route: Route) -> str:
+        return getattr(self._fixed, "name", "custom") if self._fixed is not None else route.provider
+
+    def route(self, role: str = "main", model: str | None = None) -> Route:
+        """The provider and model for a call: an explicit model wins over the role's route."""
+        if model:
+            return self.settings.parse_model(model)
+        return self.settings.route_for(role)
 
     def model_for(self, role: str) -> str:
         return self.settings.model_for(role)
+
+    def _capable(self, route: Route, flag: str) -> bool:
+        if self._fixed is not None:
+            return False
+        cfg = self.settings.providers.get(route.provider)
+        return bool(cfg and getattr(cfg, flag))
+
+    def _metered(self, route: Route) -> bool:
+        return self._fixed is None and self.settings.is_metered(route.provider)
 
     # ---- chat -----------------------------------------------------------------------------
 
@@ -119,7 +159,10 @@ class Gateway:
         cache: bool | None = None,
         run_id: str | None = None,
     ) -> ChatResult:
-        model = model or self.model_for(role)
+        route = self.route(role, model)
+        model = route.model
+        pname = self._name_for(route)
+        provider = self.provider_for(route.provider)
         request: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": max_tokens}
         if temperature is not None:
             request["temperature"] = temperature
@@ -131,39 +174,44 @@ class Gateway:
                 request["tool_choice"] = tool_choice
         if response_format:
             request["response_format"] = response_format
+        if role in self.settings.no_think and not model_explicit(model, role, self) \
+                and self._capable(route, "reasoning_effort_none"):
+            # Qwen3 and similar hybrid models answer directly instead of thinking first.
+            request["reasoning_effort"] = "none"
 
         scope_run, scope_cap = current_run()
         run_id = run_id or scope_run
         use_cache = self.cache.enabled if cache is None else cache
-        key = cache_key(f"chat:{self.provider_name}", {**request, "purpose": purpose})
+        key = cache_key(f"chat:{pname}", {**request, "purpose": purpose})
 
         with tracer.start_as_current_span(f"llm.{purpose}") as span:
-            span.set_attribute("llm.model", model)
-            span.set_attribute("llm.purpose", purpose)
             started = time.perf_counter()
+            source_ms: int | None = None
             hit = self.cache.get(key) if use_cache else None
             if hit is not None:
                 response, cached = hit, True
                 usage = Usage(**response.get("usage", {}))
+                source_ms = response.get("latency_ms")
             else:
-                self.ledger.check(_estimate_tokens(request), self.provider_name, run_id, scope_cap)
-                response, cached = self.provider.complete(request, purpose), False
+                self.ledger.check(_estimate_tokens(request), self._metered(route), run_id, scope_cap)
+                response, cached = provider.complete(request, purpose), False
                 usage = Usage(**response.get("usage", {}))
                 if _truncated_empty(response) and request["max_tokens"] < MAX_RETRY_TOKENS:
                     # Some models think before answering, and hidden thinking counts against max_tokens.
                     # A reply cut off before any text gets one retry with a larger budget.
-                    self._record(model, purpose, usage, False, started, run_id)
+                    self._record(model, purpose, usage, False, started, run_id, pname)
                     request = {**request, "max_tokens": min(request["max_tokens"] * 3, MAX_RETRY_TOKENS)}
                     span.set_attribute("llm.retried_after_truncation", True)
-                    response = self.provider.complete(request, purpose)
+                    started = time.perf_counter()
+                    response = provider.complete(request, purpose)
                     usage = Usage(**response.get("usage", {}))
+                response["latency_ms"] = int((time.perf_counter() - started) * 1000)
                 if use_cache and _cacheable(response):
                     self.cache.put(key, response)
             latency_ms = int((time.perf_counter() - started) * 1000)
-            self._record(model, purpose, usage, cached, started, run_id)
-            span.set_attribute("llm.cached", cached)
-            span.set_attribute("llm.prompt_tokens", usage.prompt_tokens)
-            span.set_attribute("llm.completion_tokens", usage.completion_tokens)
+            self._record(model, purpose, usage, cached, started, run_id, pname, source_ms)
+            record_llm_span(span, provider=pname, model=model, purpose=purpose, request=request,
+                            response=response, usage=usage, cached=cached, run_id=run_id)
 
         message = response.get("message", {})
         return ChatResult(
@@ -187,16 +235,20 @@ class Gateway:
         purpose: str = "chat",
     ) -> Iterator[str]:
         """Yield text as it arrives. Streams are never cached; usage is recorded at the end."""
-        model = model or self.model_for(role)
+        route = self.route(role, model)
+        model = route.model
+        pname = self._name_for(route)
         request = {"model": model, "messages": messages, "max_tokens": max_tokens}
         if temperature is not None:
             request["temperature"] = temperature
+        if role in self.settings.no_think and self._capable(route, "reasoning_effort_none"):
+            request["reasoning_effort"] = "none"
         run_id, cap = current_run()
-        self.ledger.check(_estimate_tokens(request), self.provider_name, run_id, cap)
+        self.ledger.check(_estimate_tokens(request), self._metered(route), run_id, cap)
         started = time.perf_counter()
         usage = Usage()
         produced = []
-        for event in self.provider.stream(request, purpose):
+        for event in self.provider_for(route.provider).stream(request, purpose):
             if "delta" in event:
                 produced.append(event["delta"])
                 yield event["delta"]
@@ -210,19 +262,21 @@ class Gateway:
             usage=usage,
             cached=False,
             latency_ms=int((time.perf_counter() - started) * 1000),
-            provider=self.provider_name,
+            provider=pname,
             run_id=run_id,
         )
 
-    def _record(self, model: str, purpose: str, usage: Usage, cached: bool, started: float, run_id: str | None) -> None:
+    def _record(self, model: str, purpose: str, usage: Usage, cached: bool, started: float, run_id: str | None,
+                provider: str, source_latency_ms: int | None = None) -> None:
         self.ledger.record(
             model=model,
             purpose=purpose,
             usage=usage,
             cached=cached,
             latency_ms=int((time.perf_counter() - started) * 1000),
-            provider=self.provider_name,
+            provider=provider,
             run_id=run_id,
+            source_latency_ms=source_latency_ms,
         )
 
     # ---- structured output -----------------------------------------------------------------
@@ -239,10 +293,16 @@ class Gateway:
     ) -> T:
         """Ask for JSON matching a Pydantic model, validate it, and repair once if needed.
 
-        Prompt-based JSON works on every model behind KodeKey, unlike provider-specific
-        response_format options, so this is the portable default.
+        Prompt-based JSON works on every model behind KodeKey, so it is always used. Providers that
+        support native structured output (Ollama) also get response_format json_schema, which
+        constrains decoding to the schema.
         """
-        schema_json = json.dumps(schema.model_json_schema())
+        schema_dict = schema.model_json_schema()
+        schema_json = json.dumps(schema_dict)
+        response_format = None
+        if self._capable(self.route(role), "json_schema"):
+            response_format = {"type": "json_schema",
+                               "json_schema": {"name": schema.__name__, "schema": schema_dict, "strict": True}}
         instruction = {
             "role": "system",
             "content": "Reply with one JSON object only, with no prose and no code fences. "
@@ -251,7 +311,8 @@ class Gateway:
         convo = [instruction, *messages]
         last_error = ""
         for _attempt in range(2):
-            result = self.chat(convo, role=role, temperature=0, max_tokens=max_tokens, purpose=purpose, run_id=run_id)
+            result = self.chat(convo, role=role, temperature=0, max_tokens=max_tokens, purpose=purpose, run_id=run_id,
+                               response_format=response_format)
             try:
                 return schema.model_validate(extract_json(result.text))
             except (ValueError, ValidationError) as err:
@@ -265,42 +326,75 @@ class Gateway:
 
     # ---- embeddings ------------------------------------------------------------------------
 
-    def embed(self, texts: list[str], *, purpose: str = "embed", batch_size: int = 64) -> np.ndarray:
-        """Embed texts (cached per text), returning L2-normalised float32 vectors."""
-        model = self.model_for("embed")
+    def query_text(self, text: str) -> str:
+        """Wrap a search query in the embed model's instruction format (documents are embedded as is)."""
+        instruction = self.settings.embed_query_instruction
+        if not instruction:
+            return text
+        return self.settings.embed_query_format.format(instruction=instruction, text=text)
+
+    def embed(self, texts: list[str], *, purpose: str = "embed", batch_size: int = 32,
+              kind: str = "document") -> np.ndarray:
+        """Embed texts (cached per text), returning L2-normalised float32 vectors of the configured size.
+
+        kind="query" adds the instruction that instruction-aware models (Qwen3-Embedding) expect.
+        Providers that ignore a "dimensions" parameter return full-size vectors; those are cut to
+        the configured size and normalised again, which Matryoshka-trained models support.
+        """
+        route = self.route("embed")
+        model = route.model
+        pname = self._name_for(route)
+        provider = self.provider_for(route.provider)
         dims = self.settings.embed_dimensions
+        send_dims = dims if (self._fixed is not None or self._capable(route, "embed_dimensions_param")) else None
+        if kind == "query":
+            texts = [self.query_text(t) for t in texts]
         vectors: list[list[float] | None] = [None] * len(texts)
         missing: list[int] = []
-        keys = [cache_key(f"embed:{self.provider_name}", {"m": model, "d": dims, "t": t}) for t in texts]
+        keys = [cache_key(f"embed:{pname}", {"m": model, "d": dims, "t": t}) for t in texts]
         for i, key in enumerate(keys):
             hit = self.cache.get(key)
             if hit is not None:
                 vectors[i] = hit
             else:
                 missing.append(i)
-        for start in range(0, len(missing), batch_size):
-            idx = missing[start : start + batch_size]
-            batch = [texts[i] for i in idx]
-            run_id, cap = current_run()
-            self.ledger.check(_estimate_tokens(batch), self.provider_name, run_id, cap)
-            t0 = time.perf_counter()
-            out = self.provider.embed(batch, model, dims)
-            self.ledger.record(
-                model=model,
-                purpose=purpose,
-                usage=Usage(prompt_tokens=int(out.get("prompt_tokens", 0))),
-                cached=False,
-                latency_ms=int((time.perf_counter() - t0) * 1000),
-                provider=self.provider_name,
-                run_id=run_id,
-            )
-            for i, vec in zip(idx, out["vectors"], strict=True):
-                vectors[i] = vec
-                self.cache.put(keys[i], vec)
+        with tracer.start_as_current_span(f"embed.{purpose}") as span:
+            span.set_attribute("openinference.span.kind", "EMBEDDING")
+            span.set_attribute("embedding.model_name", model)
+            span.set_attribute("aidesk.texts", len(texts))
+            span.set_attribute("aidesk.cached_texts", len(texts) - len(missing))
+            for start in range(0, len(missing), batch_size):
+                idx = missing[start : start + batch_size]
+                batch = [texts[i] for i in idx]
+                run_id, cap = current_run()
+                self.ledger.check(_estimate_tokens(batch), self._metered(route), run_id, cap)
+                t0 = time.perf_counter()
+                out = provider.embed(batch, model, send_dims)
+                self.ledger.record(
+                    model=model,
+                    purpose=purpose,
+                    usage=Usage(prompt_tokens=int(out.get("prompt_tokens", 0))),
+                    cached=False,
+                    latency_ms=int((time.perf_counter() - t0) * 1000),
+                    provider=pname,
+                    run_id=run_id,
+                )
+                for i, vec in zip(idx, out["vectors"], strict=True):
+                    vec = list(vec)[:dims]
+                    vectors[i] = vec
+                    self.cache.put(keys[i], vec)
         arr = np.asarray(vectors, dtype=np.float32)
         norms = np.linalg.norm(arr, axis=1, keepdims=True)
         norms[norms == 0] = 1.0
         return arr / norms
+
+
+def model_explicit(model: str, role: str, gw: Gateway) -> bool:
+    """True when a caller picked a model other than the role's own (the playground does this)."""
+    try:
+        return gw.settings.route_for(role).model != model
+    except KeyError:
+        return True
 
 
 _gateway: Gateway | None = None

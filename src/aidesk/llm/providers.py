@@ -1,4 +1,4 @@
-"""Model providers. KodeKey speaks the OpenAI API, so one client covers every model it serves."""
+"""Model providers. KodeKey and Ollama both speak the OpenAI API, so one client class covers both."""
 
 from __future__ import annotations
 
@@ -24,14 +24,17 @@ class Provider(Protocol):
 
 
 class OpenAICompatProvider:
-    """Talks to KodeKey (or any OpenAI-compatible gateway) with the official OpenAI SDK."""
+    """Talks to KodeKey, Ollama or any OpenAI-compatible server with the official OpenAI SDK."""
 
-    name = "kodekey"
-
-    def __init__(self, base_url: str, api_key: str, timeout: float = 90.0):
-        if not api_key:
+    def __init__(self, base_url: str, api_key: str, timeout: float = 90.0, *, name: str = "kodekey",
+                 needs_key: bool = True):
+        self.name = name
+        if needs_key and not api_key:
             raise LLMError("OPENAI_API_KEY is empty: put your KodeKey key in ~/.env, or set AIDESK_PROVIDER=fake")
-        self.client = openai.OpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=2)
+        # Local models on a CPU can take minutes for a long answer; give them more time.
+        timeout = timeout if needs_key else max(timeout, 300.0)
+        self.client = openai.OpenAI(base_url=base_url, api_key=api_key or "unused", timeout=timeout,
+                                    max_retries=2 if needs_key else 0)
         # Some models reject max_tokens or sampling settings; remember what each model needs.
         self._quirks: dict[str, set[str]] = {}
 
@@ -45,6 +48,10 @@ class OpenAICompatProvider:
             req.pop("top_p", None)
         if "no_top_p" in quirks:
             req.pop("top_p", None)
+        if "no_reasoning_effort" in quirks:
+            req.pop("reasoning_effort", None)
+        if "no_json_schema" in quirks and (req.get("response_format") or {}).get("type") == "json_schema":
+            req.pop("response_format", None)
         return req
 
     def _learn(self, model: str, err: Exception) -> bool:
@@ -58,6 +65,10 @@ class OpenAICompatProvider:
             quirks.add("no_sampling")
         if "top_p" in text and "temperature" in text and "cannot both" in text:
             quirks.add("no_top_p")
+        if "reasoning_effort" in text:
+            quirks.add("no_reasoning_effort")
+        if "response_format" in text or "json_schema" in text:
+            quirks.add("no_json_schema")
         return quirks != before
 
     def complete(self, request: dict[str, Any], purpose: str) -> dict[str, Any]:
@@ -68,7 +79,7 @@ class OpenAICompatProvider:
                 break
             except openai.BadRequestError as err:
                 if "content blocked" in str(err).lower():
-                    raise ContentBlocked(f"the KodeKey gateway blocked this content: {_short(err)}") from err
+                    raise ContentBlocked(f"the {self.name} gateway blocked this content: {_short(err)}") from err
                 if self._learn(model, err):
                     continue
                 raise LLMError(f"{model} rejected the request: {_short(err)}") from err
@@ -121,7 +132,7 @@ class OpenAICompatProvider:
         try:
             resp = self.client.embeddings.create(**kwargs)
         except openai.APIError as err:
-            raise LLMError(f"embedding call failed: {_short(err)}") from err
+            raise LLMError(f"{self.name} embedding call failed ({model}): {_short(err)}") from err
         vectors = [d.embedding for d in sorted(resp.data, key=lambda d: d.index)]
         tokens = resp.usage.prompt_tokens if resp.usage else 0
         return {"vectors": vectors, "prompt_tokens": tokens}

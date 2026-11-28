@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Install Ollama as a systemd service that listens on 127.0.0.1 only, then pull models.
+#   ./setup/install-ollama.sh                  the embedding model only (AI Engineering box)
+#   ./setup/install-ollama.sh qwen3:0.6b       also pull extra models
+# Settings (environment): OLLAMA_CONTEXT_LENGTH (default 8192), OLLAMA_KEEP_ALIVE (default 30m).
+# Only pull official, licensed models: see MODELS.md.
+set -euo pipefail
+
+CONTEXT_LENGTH="${OLLAMA_CONTEXT_LENGTH:-8192}"
+KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-30m}"
+EMBED_MODEL="${AIDESK_EMBED_MODEL:-qwen3-embedding:0.6b}"
+
+if ! command -v ollama >/dev/null 2>&1; then
+  echo "== installing Ollama with the official install script"
+  curl -fsSL https://ollama.com/install.sh -o /tmp/ollama-install.sh
+  sh /tmp/ollama-install.sh
+fi
+
+# Ollama picks a 4k context below 24 GiB of VRAM (and on CPU-only boxes) and silently cuts longer
+# prompts, so set it explicitly. Bind to localhost: the model server is never published.
+echo "== configuring the service (127.0.0.1:11434, context ${CONTEXT_LENGTH}, keep loaded ${KEEP_ALIVE})"
+sudo mkdir -p /etc/systemd/system/ollama.service.d
+sudo tee /etc/systemd/system/ollama.service.d/aidesk.conf >/dev/null <<EOF
+[Service]
+Environment="OLLAMA_HOST=127.0.0.1:11434"
+Environment="OLLAMA_CONTEXT_LENGTH=${CONTEXT_LENGTH}"
+Environment="OLLAMA_KEEP_ALIVE=${KEEP_ALIVE}"
+Environment="OLLAMA_MAX_LOADED_MODELS=2"
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable ollama >/dev/null 2>&1 || true
+sudo systemctl restart ollama
+
+for _ in $(seq 60); do
+  curl -fsS http://127.0.0.1:11434/api/version >/dev/null 2>&1 && break
+  sleep 1
+done
+echo "== ollama $(curl -fsS http://127.0.0.1:11434/api/version)"
+
+for model in "$EMBED_MODEL" "$@"; do
+  echo "== pulling ${model}"
+  ollama pull "$model"
+done
+
+echo "== listening sockets (expect 127.0.0.1:11434 only)"
+ss -ltn | awk 'NR==1 || /:11434/'
+ollama list

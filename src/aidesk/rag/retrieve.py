@@ -1,7 +1,8 @@
 """Retrieval pipeline: query expansion, keyword and vector search, rank fusion, LLM reranking.
 
-When the key has no embeddings model (a standard KodeKey key, at the time of writing), the vector
-step is skipped and recall comes from searching the original question plus LLM-written rewrites.
+Vectors come from the profile's embed route (a local Ollama model by default). When it is not
+reachable, the vector step is skipped and recall comes from searching the original question plus
+LLM-written rewrites, so answers keep working.
 """
 
 from __future__ import annotations
@@ -9,13 +10,16 @@ from __future__ import annotations
 import html
 from dataclasses import dataclass, field
 
+from opentelemetry import trace
 from pydantic import BaseModel, Field
 
 from aidesk.guardrails.sanitize import sanitize_untrusted
-from aidesk.llm import LLMError, get_gateway
+from aidesk.llm import BudgetExceeded, LLMError, get_gateway
+from aidesk.observability import record_retrieval_span
 from aidesk.rag.store import Hit, ensure_index, search_dense, search_lexical
 
 RRF_K = 60
+tracer = trace.get_tracer("aidesk.rag")
 
 
 class Expansions(BaseModel):
@@ -109,20 +113,39 @@ def rerank(question: str, hits: list[Hit], top_k: int) -> tuple[list[Hit], bool]
     return ordered[:top_k], True
 
 
-def retrieve(question: str, k: int = 4, *, expand: bool = True, use_rerank: bool = True, pool: int = 10) -> Retrieval:
-    meta = ensure_index()
-    dense = bool(meta.get("dense"))
+def first_stage(question: str, *, dense: bool, expand: bool = True, k: int = 12) -> tuple[list[Hit], list[str], list[str]]:
+    """Candidate search before reranking: keyword search for the question and its rewrites, plus
+    vector search when dense is on, fused with RRF. Returns (candidates, queries, notes)."""
     queries = [question] + (expand_query(question) if expand else [])
-    rankings = [search_lexical(q, k=12) for q in queries]
+    rankings = [search_lexical(q, k=k) for q in queries]
+    notes: list[str] = []
     if dense:
-        rankings.append(search_dense(question, k=12))
-    candidates = rrf([r for r in rankings if r])[:pool]
-    hits, reranked = rerank(question, candidates, k) if use_rerank else (candidates[:k], False)
+        try:
+            rankings.append(search_dense(question, k=k))
+        except (LLMError, BudgetExceeded) as err:
+            notes.append(f"vector search skipped: {str(err)[:160]}")
+    return rrf([r for r in rankings if r]), queries, notes
 
-    removed = 0
-    for h in hits:
-        h.text, n = sanitize_untrusted(h.text)
-        removed += n
-    notes = [] if dense else ["vector search off: the embeddings model is not available, using keyword search"]
-    return Retrieval(query=question, hits=hits, queries=queries, dense=dense, reranked=reranked,
+
+def retrieve(question: str, k: int = 4, *, expand: bool = True, use_rerank: bool = True, pool: int = 10,
+             dense: bool | None = None) -> Retrieval:
+    with tracer.start_as_current_span("rag.retrieve") as span:
+        meta = ensure_index()
+        use_dense = bool(meta.get("dense")) if dense is None else (dense and bool(meta.get("dense")))
+        fused, queries, notes = first_stage(question, dense=use_dense, expand=expand)
+        candidates = fused[:pool]
+        hits, reranked = rerank(question, candidates, k) if use_rerank else (candidates[:k], False)
+
+        removed = 0
+        for h in hits:
+            h.text, n = sanitize_untrusted(h.text)
+            removed += n
+        dense_used = use_dense and not any(n.startswith("vector search skipped") for n in notes)
+        if not meta.get("dense"):
+            notes.append("vector search off: the embedding model was not reachable at indexing time; "
+                         "using keyword search")
+        span.set_attribute("aidesk.dense", dense_used)
+        span.set_attribute("aidesk.reranked", reranked)
+        record_retrieval_span(span, question, hits)
+    return Retrieval(query=question, hits=hits, queries=queries, dense=dense_used, reranked=reranked,
                      removed_lines=removed, notes=notes)

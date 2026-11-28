@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS usage (
     completion_tokens INTEGER NOT NULL,
     cached INTEGER NOT NULL,
     latency_ms INTEGER NOT NULL,
-    provider TEXT NOT NULL
+    provider TEXT NOT NULL,
+    source_latency_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS usage_day ON usage(day);
 CREATE INDEX IF NOT EXISTS usage_run ON usage(run_id);
@@ -55,6 +56,18 @@ CREATE TABLE IF NOT EXISTS kb_meta (
 );
 """
 
+# Columns added after the first release, for databases created by older versions.
+MIGRATIONS = {"usage": {"source_latency_ms": "INTEGER"}}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, columns in MIGRATIONS.items():
+        have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, kind in columns.items():
+            if name not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+
+
 _init_lock = Lock()
 _initialised: set[str] = set()
 
@@ -71,6 +84,7 @@ def _init(path: Path) -> None:
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            _migrate(conn)
             conn.commit()
         finally:
             conn.close()

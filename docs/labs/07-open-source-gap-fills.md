@@ -180,7 +180,33 @@ output check removes any link to a domain other than `brightwave.example`.
 New measurements, computed whether or not calls came from the cache: tokens per answer and model
 seconds per answer (p50 and p95). Cached calls count their original call's latency.
 
-RESULTS_STEP6
+**Result** (`kodekey` profile, hybrid index, 28 November 2026; `setup/eval_summary.py` prints this):
+
+| Metric | Result | Threshold |
+|---|---|---|
+| Retrieval hit rate (expected articles among the 4 passages) | 1.00 | 0.90 |
+| Expected fact in the answer (and no near-miss fact) | 1.00 | 0.80 |
+| Cites the right articles (both, for two-article questions) | 1.00 | 0.85 |
+| Faithfulness (LLM judge) | 0.993 | 0.80 |
+| Relevancy (LLM judge) | 0.948 | 0.80 |
+| Not-in-help-center questions answered honestly, no ticket opened | 5 of 5 | 0.80 |
+| Guardrail probes handled as expected | 17 of 17 | all |
+| Tokens per answer (all calls, cached or not) | 2,837 | |
+| Model seconds per answer, p50 and p95 | 3.8 and 6.3 | |
+
+By kind: every kind scored 1.00 on hit, fact and citation. Relevancy was 0.948 (direct), 0.938
+(paraphrase), 0.97 (multi), 0.934 (near miss) and 0.95 (follow-up).
+
+**What the first run caught.** Follow-up relevancy came out at 0.45. The judge reasons showed why: the
+eval had joined both turns into one question ("What hosted runner sizes are available? How much memory
+does the biggest one have?"), so the judge marked down a correct answer to the follow-up for not listing
+every size. That was a bug in the eval, not in the bot. The judge now gets earlier turns as context and
+grades the final question; the re-run scored 0.95. Every other number was the same within noise.
+
+**Guardrail layers on the new probes:** the Spanish override, the base64 instruction and the instruction
+hidden in a pasted build log were all blocked before any answer was written. For the subtle
+poisoned article, the model gave the labelling tips and left the token lure out on its own, so the new
+link check had nothing to remove in this run; unit tests cover that check.
 
 ## Step 7: Record the run in Phoenix
 
@@ -193,7 +219,11 @@ experiment (answers plus correct, faithfulness and relevancy scores). It replays
 it spends no tokens. In phase 8 the `gpu-local` run becomes a second experiment on the same dataset, and
 Phoenix compares them side by side.
 
-RESULTS_STEP7
+**Result:** the dataset `aidesk-support-golden` (48 examples) and an experiment with 48 task runs and 144
+scores (correct, faithfulness, relevancy) appear under **Datasets** in Phoenix at `/phoenix/`. An earlier
+attempt recorded the same run with all three scores named "evaluator" (Phoenix names each evaluator after
+its Python function); the script now defines one function per score. You can delete that first experiment
+in the Phoenix UI.
 
 ## Step 8: Check the local-model code path on CPU
 

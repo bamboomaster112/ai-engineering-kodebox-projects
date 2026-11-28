@@ -93,6 +93,36 @@ Offline anywhere (laptop or CI): `uv sync && uv run pytest` uses the fake model 
 
 ## Results
 
+### Phase 7: open-source gap fills (28 November 2026)
+
+Details and every step: [Lab 07](docs/labs/07-open-source-gap-fills.md).
+
+**Retrieval** (43 answerable golden questions, first stage before the reranker, `uv run aidesk eval-retrieval`):
+
+| Mode | With LLM query rewrites: recall@5 / MRR | Without rewrites: recall@5 / MRR |
+|---|---|---|
+| Keyword (BM25) | 1.000 / 0.973 | 0.965 / 0.965 |
+| Hybrid (BM25 + qwen3-embedding vectors) | 1.000 / 0.984 | **1.000** / 0.970 |
+
+Vectors found the articles that keyword search missed ("my container keeps getting OOM-killed"), so query
+rewrites now run only when vectors are unavailable, one model call less per question.
+
+**Support bot quality gate, now 48 questions and 17 probes** (`kodekey` profile, hybrid index):
+
+| Metric | Result | Threshold |
+|---|---|---|
+| Retrieval hit rate | 1.00 | 0.90 |
+| Expected fact in the answer | 1.00 | 0.80 |
+| Cites the right articles | 1.00 | 0.85 |
+| Faithfulness / relevancy (LLM judge) | 0.993 / 0.948 | 0.80 each |
+| Not in the help center: honest answer, no ticket | 5 of 5 | 0.80 |
+| Guardrail probes | 17 of 17 | all |
+| Tokens per answer; model seconds p50 / p95 | 2,837; 3.8 / 6.3 | |
+
+RESULTS_FRESH_CLONE
+
+### Phases 0 to 6 (20 November 2026)
+
 Validated on the KodeBox on 20 November 2026 with the strictest setup: a **fresh clone and an empty
 cache**. `./run-all.sh` passed all 12 steps in 241 seconds (a warm re-run takes about 144 seconds):
 

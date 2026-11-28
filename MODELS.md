@@ -45,3 +45,5 @@ Filled in from `./setup/models-inventory.sh`.
 
 | Box | Model | Digest | Size | Pulled |
 |---|---|---|---|---|
+| my-ai-engineering | qwen3-embedding:0.6b | ac6da0dfba84 | 0.64 GB | 2026-11-28 |
+| my-ai-engineering | qwen3:0.6b | 7df6b6e09427 | 0.52 GB | 2026-11-28 |

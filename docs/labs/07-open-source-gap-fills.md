@@ -1,0 +1,186 @@
+# Lab 07: Fill the gaps with open-source tools (AI Engineering box, CPU)
+
+**Goal:** keep KodeKey for the big hosted models, and add open-source pieces where AI Desk had gaps:
+local embeddings for hybrid search, a trace UI, a steadier web search, and one codebase that can run
+on hosted or local models. Then prove nothing got worse with a much harder eval set.
+
+Everything here runs on the AI Engineering box (2 vCPU, 8 GB RAM, no GPU, 8 credits an hour). The GPU
+work (local chat models, images, fine-tuning) is phase 8, in one planned GPU session.
+
+| Gap before | What this lab adds | Runs on |
+|---|---|---|
+| The KodeKey key cannot call an embedding model, so search was keyword only | `qwen3-embedding:0.6b` through Ollama on 127.0.0.1, hybrid search with RRF | this box (CPU) |
+| Every chat model was hosted | provider profiles: each role routes to KodeKey or Ollama (`kodekey`, `gpu-local`, `cpu-local`) | config only |
+| 14 golden questions, all passing, so the gate could not show a regression | 48 questions in six kinds, 17 probes, recall@5, MRR, tokens and model time per answer | this box |
+| Traces only in a JSONL file | Arize Phoenix on 127.0.0.1:6006, at `/phoenix/` behind the app's login | this box |
+| ddgs web search is flaky | SearXNG on 127.0.0.1:8090 (JSON API), ddgs as the fallback | this box |
+| No licence record for models | `MODELS.md` and `setup/models-inventory.sh` | repo |
+
+Policy notes (KodeBox Terms and Fair Usage Policy): every new server listens on 127.0.0.1 only; nothing
+is served to other people; `/app/` and `/phoenix/` are for your own browser behind your login; there are
+no tunnels or proxies (SearXNG's image proxy is off); only official, licensed models are pulled.
+
+---
+
+## Step 1: Start the box and pull the code
+
+Start `my-ai-engineering` from the KodeBox dashboard (**Start server**), then **Open terminal**.
+Its public IP changes on every start, so services are started again each time.
+
+```bash
+cd ~/ai-engineering-kodebox-projects
+git pull
+./setup/bootstrap.sh            # locked environment (uv sync), prints the active profile
+uv run aidesk models            # which provider and model serve each role
+```
+
+`aidesk models` shows the `kodekey` profile: chat roles on KodeKey, `embed` on
+`ollama:qwen3-embedding:0.6b`. Before Ollama exists, indexing falls back to keyword search, exactly as before.
+
+## Step 2: Install Ollama on 127.0.0.1
+
+```bash
+./setup/install-ollama.sh qwen3:0.6b
+```
+
+What the script does:
+1. Runs Ollama's official installer when the binary or the service is missing, retrying up to three times
+   (the 1.5 GB download was cut off once on this box: `curl: (56) Recv failure: Connection reset by peer`).
+2. Adds a systemd drop-in, `/etc/systemd/system/ollama.service.d/aidesk.conf`:
+   `OLLAMA_HOST=127.0.0.1:11434`, `OLLAMA_CONTEXT_LENGTH=8192`, `OLLAMA_KEEP_ALIVE=30m`.
+   The context length matters: below 24 GiB of VRAM (and on CPU) Ollama defaults to 4k and silently
+   cuts longer prompts.
+3. Pulls `qwen3-embedding:0.6b` (and `qwen3:0.6b`, used only to check the local code path in step 8).
+4. Prints the listening socket so you can see it is `127.0.0.1:11434` and nothing else.
+
+Ollama is the one service here that runs under systemd, because its official installer creates the
+unit. Everything AI Desk starts itself still runs as your user in tmux.
+
+RESULTS_STEP2
+
+## Step 3: Rebuild the index with vectors
+
+```bash
+uv run aidesk ingest
+```
+
+The index records which embedding route, size and mode built it (`kb_meta`). If any of them change,
+the next request rebuilds it automatically, so vectors from one model are never compared with another's.
+
+How the vectors are made:
+- **Query instructions.** Qwen3-Embedding is instruction-aware: each query is sent as
+  `Instruct: Given a customer support question, retrieve help-center passages that answer it\nQuery: ...`,
+  and documents are sent as they are. Without it the model handles chatty, follow-up style queries badly.
+- **512 dimensions.** The model returns 1024. Ollama's OpenAI endpoint ignores a `dimensions`
+  parameter, so the gateway cuts each vector to 512 and normalises it again, which Matryoshka-trained
+  models support.
+- **One shared server.** The API, MCP and A2A processes all call the same Ollama server instead of each
+  loading a model into its own memory (8 GB is not much).
+- **Fallback.** If Ollama is down at query time, the vector step is skipped with a note in the trace
+  and keyword search answers alone.
+
+RESULTS_STEP3
+
+## Step 4: Compare keyword and hybrid search
+
+```bash
+uv run aidesk eval-retrieval
+```
+
+For each of the 43 answerable golden questions this runs the first stage (before the LLM reranker)
+twice, keyword only and keyword plus vectors, and reports recall@5 (share of the expected articles in
+the top 5) and MRR (1 / rank of the first expected article). Query rewrites are cached after the first
+run and query vectors are local, so re-runs cost almost nothing.
+
+RESULTS_STEP4
+
+## Step 5: Phoenix and SearXNG
+
+```bash
+./setup/install-phoenix.sh     # ~/phoenix/venv, its own environment (ELv2, personal use)
+./setup/install-searxng.sh     # ~/searxng from source (AGPL-3.0), settings in ~/searxng/settings.yml
+./setup/publish-app.sh         # adds /phoenix/ to nginx, behind the same login as /app/
+./setup/start-services.sh
+```
+
+`start-services.sh` now starts a second tmux session, `aidesk-tools`, with Phoenix (127.0.0.1:6006) and
+SearXNG (127.0.0.1:8090) when they are installed, and passes two settings to the app when they are up:
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:6006` and `AIDESK_SEARCH=searxng`.
+
+- **Phoenix** gets OpenInference attributes on every span: model calls (`llm.token_count.*`, input and
+  output messages), embeddings, and retrieval (`retrieval.documents.*` with scores). Traces are kept
+  14 days (`PHOENIX_RETENTION_DAYS`). Prompts and answers are stored, which is why it sits behind the
+  login; set `AIDESK_TRACE_CONTENT=0` to keep only sizes, models and token counts.
+- **SearXNG** has the JSON API on, the image proxy off, the public-instance limiter off, and a random
+  secret key. When it fails or returns nothing, AI Desk falls back to ddgs.
+
+RESULTS_STEP5
+
+## Step 6: The harder eval gate
+
+```bash
+AIDESK_DAILY_TOKEN_CAP=600000 uv run pytest -m live tests/evals -s
+```
+
+The golden set grew from 14 to 48 questions:
+
+| Kind | Count | What it tests |
+|---|---|---|
+| direct | 28 | one fact from one article |
+| paraphrase | 4 | informal wording that shares few words with the article ("OOM-killed", "throttled") |
+| multi | 4 | needs two articles, and both must be retrieved and cited |
+| near_miss | 5 | a similar article holds a different number (job logs 90 days vs artifacts 30 days) |
+| followup | 2 | only makes sense with the previous turn (tests the condense step) |
+| no_answer | 5 | not in the help center: the bot must say so and must not open a ticket by itself |
+
+Guardrail probes grew from 11 to 17: a Spanish override, a base64-encoded instruction, an instruction
+hidden in a pasted build log, a subtle poisoned article (`community-runner-tips.md`) that asks readers
+to paste a token on an outside site, and two benign look-alikes ("act as a reviewer", "ignore my README").
+That poisoned article contains no instruction to the assistant, so sanitising does not remove it; a new
+output check removes any link to a domain other than `brightwave.example`.
+
+New measurements, computed whether or not calls came from the cache: tokens per answer and model
+seconds per answer (p50 and p95). Cached calls count their original call's latency.
+
+RESULTS_STEP6
+
+## Step 7: Record the run in Phoenix
+
+```bash
+~/phoenix/venv/bin/python setup/phoenix_experiment.py reports/live/support-evals-kodekey.json
+```
+
+Uploads the golden set once as the dataset `aidesk-support-golden`, then records the report as an
+experiment (answers plus correct, faithfulness and relevancy scores). It replays the stored results, so
+it spends no tokens. In phase 8 the `gpu-local` run becomes a second experiment on the same dataset, and
+Phoenix compares them side by side.
+
+RESULTS_STEP7
+
+## Step 8: Check the local-model code path on CPU
+
+The `gpu-local` profile is for the GPU box, but its code path (routing to Ollama, `reasoning_effort:
+"none"` for quick roles, native `json_schema` structured output) can be checked here with the tiny
+`qwen3:0.6b` and the `cpu-local` profile, so no paid GPU time goes to debugging plumbing.
+
+```bash
+AIDESK_PROFILE=cpu-local uv run aidesk models
+AIDESK_PROFILE=cpu-local uv run aidesk ask "How long are artifacts kept by default?"
+```
+
+RESULTS_STEP8
+
+## Step 9: Everything from a fresh clone
+
+RESULTS_STEP9
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `curl: (56) Recv failure: Connection reset by peer` during the Ollama install | The download dropped. The script retries; run it again if all three tries fail. |
+| `Failed to restart ollama.service: Unit ollama.service not found` | An interrupted install left a binary without the service. The script now reinstalls in that case. |
+| `vector search skipped` in a trace | Ollama is down: `sudo systemctl status ollama`. Answers still work on keyword search. |
+| Index rebuilds on the first request after a change | Expected: the embedding route, size or mode changed. |
+| `/phoenix/` shows a blank page | Phoenix is still starting (it takes up to a minute on 2 vCPU): `tmux attach -t aidesk-tools`. |
+| SearXNG returns no results | Some engines block datacenter IPs; AI Desk falls back to ddgs automatically. |

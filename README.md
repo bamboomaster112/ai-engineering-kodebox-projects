@@ -4,7 +4,9 @@ AI Desk is one web application that covers the projects of a modern AI engineeri
 **LLM playground**, a **customer-support chatbot with RAG and guardrails**, an **Ask-the-Web agent**, a
 **Deep Research agent** with sub-agents and citations, plus an **MCP server** and an **A2A agent**. It was
 built and tested end to end on a KodeKloud **AI Engineering KodeBox** (Power size: 2 vCPU, 8 GB RAM, no GPU),
-with every model call going through **KodeKey**, KodeKloud's OpenAI-compatible AI gateway.
+with chat models through **KodeKey**, KodeKloud's OpenAI-compatible AI gateway, and open-source pieces where
+KodeKey left gaps: local embeddings through **Ollama**, traces in **Arize Phoenix**, web search through
+**SearXNG**. Provider profiles let the same code run on hosted or local models.
 
 Everything runs with the offline fake model too, so the test suite and CI need no key and spend no tokens.
 
@@ -16,7 +18,8 @@ Everything runs with the offline fake model too, so the test suite and CI need n
 | 4. Deep Research | Planner, plan approval, parallel researchers, critic, writer, citation check | `src/aidesk/agents/research.py` | [04](docs/labs/04-deep-research.md) |
 | Agents, MCP and A2A | MCP server for the tools; Deep Research as an A2A agent the support bot calls | `src/aidesk/mcp_server.py`, `src/aidesk/a2a_*.py` | [05](docs/labs/05-mcp-and-a2a.md) |
 | 6. Capstone | One app, one gateway, evals, security checks, CI and a one-command validation | `src/aidesk/api/`, `run-all.sh` | [06](docs/labs/06-ship-and-evaluate.md) |
-| 5. Image Generation, LoRA tuning | Planned for the GPU KodeBox | | |
+| Open-source gap fills | Ollama embeddings and hybrid search, provider profiles, Phoenix, SearXNG, a 48-question eval gate | `config/models.toml`, `src/aidesk/rag/evaluate.py`, `setup/install-*.sh` | [07](docs/labs/07-open-source-gap-fills.md) |
+| 5. Image Generation, LoRA tuning | Next: one planned GPU KodeBox session (phase 8) | | |
 
 Start with [Lab 00](docs/labs/00-kodekey-probe.md): it shows what the KodeKey key can do and why the design
 looks the way it does.
@@ -34,26 +37,31 @@ flowchart LR
   SB -->|A2A JSON-RPC| A2A["A2A research agent<br/>127.0.0.1:8002"]
   A2A --> DR
   MCPC[Claude Code / MCP clients] -->|"Streamable HTTP or stdio"| MCP["MCP server<br/>127.0.0.1:8001"]
-  PG & SB & WA & DR & MCP --> GW["LLM gateway<br/>roles, cache, token caps"]
-  GW --> KK[(KodeKey)]
-  SB & MCP --> KB[(SQLite: FTS5 index, tickets,<br/>checkpoints, cache, ledger)]
+  PG & SB & WA & DR & MCP --> GW["LLM gateway<br/>profiles, roles, cache, token caps"]
+  GW -->|chat roles| KK[(KodeKey)]
+  GW -->|"embed (and chat in gpu-local)"| OL["Ollama<br/>127.0.0.1:11434"]
+  SB & MCP --> KB[(SQLite: FTS5 + vectors, tickets,<br/>checkpoints, cache, ledger)]
   WA & DR & MCP --> WEB[Web search + safe fetch]
+  WEB --> SX["SearXNG<br/>127.0.0.1:8090"]
+  WEB -.->|fallback| DDG[ddgs]
+  API & SB & GW -.->|OTLP spans| PX["Phoenix<br/>127.0.0.1:6006"]
+  N -->|"/phoenix/ (same login)"| PX
 ```
 
 ## Stack (versions verified November 2026)
 
 | Layer | Choice |
 |---|---|
-| Models | KodeKey: claude-haiku-5-5 (fast, judge), claude-sonnet-5-5 (main), claude-opus-5-5 (reasoning); 9 models confirmed callable |
+| Models | `kodekey` profile: claude-haiku-5-5 (fast, judge), claude-sonnet-5-5 (main), claude-opus-5-5 (reasoning) through KodeKey; qwen3-embedding:0.6b through Ollama. `gpu-local` profile: Qwen3 4B and 8B through Ollama, judge kept on KodeKey. Licences in [MODELS.md](MODELS.md) |
 | Orchestration | LangGraph 1.2 (state graphs, `Send` fan-out, `interrupt` for human approval, SQLite checkpointer) |
-| Model access | OpenAI Python SDK against KodeKey's OpenAI-compatible endpoint, behind AI Desk's own gateway |
-| Retrieval | SQLite FTS5 (BM25) + LLM query expansion + reciprocal rank fusion + LLM listwise reranking; vectors switch on automatically when an embeddings model is available |
+| Model access | OpenAI Python SDK against KodeKey and Ollama (both OpenAI-compatible), behind AI Desk's own gateway: per-role provider, native JSON schema and thinking control where the provider supports them |
+| Retrieval | SQLite FTS5 (BM25) + local Qwen3-Embedding vectors (512 dimensions, query instructions) fused with reciprocal rank fusion, then LLM listwise reranking; LLM query rewrites only when vectors are unavailable |
 | Tools protocol | MCP Python SDK 2.3 (`MCPServer`, spec 2026-07-28, stateless Streamable HTTP) |
 | Agent protocol | a2a-sdk 1.3 (A2A 1.0, JSON-RPC binding, agent card at `/.well-known/agent-card.json`) |
 | API and UI | FastAPI, server-sent events, plain JavaScript with a strict Content Security Policy |
-| Web | DuckDuckGo via `ddgs` (no key, retries across engines), Tavily optional; trafilatura for page text |
-| Observability | OpenTelemetry spans to `var/traces.jsonl`, plus any OTLP collector (Phoenix, Langfuse) |
-| Quality and security | pytest (offline + live), LLM-judged evals, ruff with security rules, bandit, pip-audit, SHA-pinned CI |
+| Web | Self-hosted SearXNG (JSON API, 127.0.0.1), falling back to `ddgs`; Tavily optional; trafilatura for page text |
+| Observability | OpenTelemetry spans with OpenInference attributes to `var/traces.jsonl` and to Arize Phoenix (127.0.0.1:6006, published at `/phoenix/` behind the app's login); eval runs recorded as Phoenix experiments |
+| Quality and security | pytest (offline + live), a 48-question LLM-judged eval gate, a retrieval gate (recall@5, MRR), ruff with security rules, bandit, pip-audit, SHA-pinned CI |
 
 ## Quick start on an AI Engineering KodeBox
 
@@ -147,8 +155,13 @@ identical calls come from the cache.
 - **One gateway for every call.** Role-based model choice, a response cache (re-runs of the evals are almost
   free), a token ledger, per-run and daily token caps, and one automatic retry when hidden model "thinking"
   uses up a reply's budget before any text appears.
-- **Retrieval without embeddings.** BM25 on the question and on up to three LLM rewrites, fused with
-  reciprocal rank fusion, then reranked by the fast model. Vectors are added when the key allows it.
+- **Hybrid retrieval with a local embedding model.** The KodeKey key cannot call an embedding model, so
+  vectors come from `qwen3-embedding:0.6b` on a local Ollama server, which every AI Desk process shares. BM25
+  and vectors are fused with reciprocal rank fusion, then reranked by the fast model. Without vectors (Ollama
+  down), BM25 on the question and up to three LLM rewrites takes over automatically.
+- **One codebase, two deployments.** A profile maps each role to a provider and model: `kodekey` on the
+  always-on AI Engineering box, `gpu-local` (open models through Ollama) in GPU box sessions, with the judge
+  kept on KodeKey so scores compare.
 - **Untrusted text stays data.** Retrieved articles and web pages are wrapped in tags, sentences that try to
   instruct the model are removed, and the prompts say so. A planted instruction in the knowledge base
   (`data/kb/community-cache-tips.md`) and in a fixture web page proves it in tests.
@@ -163,18 +176,20 @@ identical calls come from the cache.
 - **Small public surface.** Only the web app is published, at `/app/` behind basic auth with a random
   password. The API, MCP and A2A services listen on 127.0.0.1. Requests are rate-limited per client and the
   UI runs under a strict Content Security Policy.
-- **Gentle on the shared platform.** Services run as the normal user in tmux (no systemd units), nothing
-  listens on 0.0.0.0, and no model weights are downloaded on the box.
+- **Gentle on the shared platform.** AI Desk's services run as the normal user in tmux, Ollama runs as its
+  own systemd service bound to 127.0.0.1, nothing listens on 0.0.0.0, and only official, licensed models are
+  pulled (KodeKloud support confirmed Qwen3 through Ollama, SDXL and FLUX.1-schnell are fine for learning).
 
 ## Repository layout
 
 ```
-config/models.toml        model roles, playground list, probe candidates
+config/models.toml        providers, profiles (role -> provider:model), retrieval and embedding settings
+MODELS.md                 every model, where it runs and its licence
 data/kb/                  Brightwave CI help-center articles (fictional, written for this project)
 data/fixtures/web.json    offline stand-ins for web search and pages
-setup/                    bootstrap, KodeKey probes, nginx publishing, service scripts
+setup/                    bootstrap, KodeKey probes, Ollama/Phoenix/SearXNG installers, nginx, service scripts
 src/aidesk/llm/           gateway, providers (KodeKey, fake), cache, token ledger
-src/aidesk/rag/           chunking, SQLite FTS5 index, retrieval pipeline
+src/aidesk/rag/           chunking, SQLite FTS5 + vector index, retrieval pipeline, retrieval evaluation
 src/aidesk/guardrails/    patterns, PII redaction, sanitising, input and output checks
 src/aidesk/agents/        support bot, Ask-the-Web, Deep Research, tools
 src/aidesk/web/           search backends and the SSRF-safe fetcher
@@ -186,7 +201,9 @@ docs/labs/                one write-up per project with exercises
 
 ## What's next
 
-- GPU KodeBox: LoRA fine-tuning of a small model for the support bot's tone, and the image generation
-  service (KodeKey also lists image models, which could serve it without a GPU).
-- Send traces to a local Arize Phoenix or Langfuse through OTLP and compare runs.
-- An AG-UI endpoint so agent frontends such as CopilotKit can drive the agents.
+- **Phase 8, one planned GPU session** (about 6 hours, 150 credits): the `gpu-local` profile through the same
+  eval gate as a second Phoenix experiment; an SDXL image service on 127.0.0.1 (fp16 with the fp16-safe VAE,
+  a prompt guard and an output check, no photo uploads); a QLoRA adapter for a small Qwen3 trained on
+  synthetic support chats generated with local Qwen3; Qwen3Guard tried as a local guard.
+- **Phase 9, capstone:** vLLM and llm-d on the Kubernetes on GPU image, with AI Desk's gateway pointing at them.
+- Later: an AG-UI endpoint so agent frontends such as CopilotKit can drive the agents.

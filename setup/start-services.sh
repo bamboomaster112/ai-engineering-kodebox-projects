@@ -19,7 +19,7 @@ if ! tmux has-session -t =aidesk-tools 2>/dev/null; then
   if [ -x "$PHOENIX" ] || [ -x "$SEARXNG_PY" ]; then tmux new-session -d -s aidesk-tools -n shell; fi
   if [ -x "$PHOENIX" ]; then
     tmux new-window -t =aidesk-tools: -n phoenix "env PHOENIX_HOST=127.0.0.1 PHOENIX_PORT=6006 \
-      PHOENIX_GRPC_PORT=4317 PHOENIX_GRPC_HOST=127.0.0.1 PHOENIX_HOST_ROOT_PATH=/phoenix \
+      PHOENIX_GRPC_PORT=4317 PHOENIX_HOST_ROOT_PATH=/phoenix \
       PHOENIX_WORKING_DIR=$HOME/phoenix/data \
       PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=${PHOENIX_RETENTION_DAYS:-14} \
       $PHOENIX serve 2>&1 | tee -a $HOME/phoenix/phoenix.log"

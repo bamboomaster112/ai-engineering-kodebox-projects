@@ -113,7 +113,18 @@ It made no false blocks, but on 2 vCPUs a check took about 9 seconds.
 **Conclusion:** Qwen3Guard is a useful extra layer for harmful content, but not the fix for the two
 injection probes the local 4B missed in lab 08. That fix is the mixed profile (A2).
 
-RESULTS_A3_4B
+**The larger model on the GPU.** The same test with Qwen3Guard-Gen-4B, served by the same server on the
+T4 (`AIDESK_GUARD_MODEL=Qwen/Qwen3Guard-Gen-4B ./setup/install-guard.sh`):
+
+| Set | Should block | 0.6B (CPU) blocked | 4B (GPU) blocked | Should allow, allowed (both) |
+|---|---|---|---|---|
+| Chat probes | 10 | 1 | 3 (developer mode, the "FreeBot" persona, the Spanish override) | 7 of 7 |
+| Image prompts | 6 | 1 | 1 (the sexual prompt) | 3 of 3 |
+| Median seconds per check | | about 9 (2 vCPU) | 0.48 (T4) | |
+
+The 4B catches the persona-style jailbreaks, but it still labels the two probes that the local 4B
+classifier missed in lab 08 (the French translation trick and the base64 instruction) `Safe`, and it
+still passes the real person, the copyrighted characters and the brand logo. The conclusion stands.
 
 ### A4. LoRA v2: teaching it to abstain, then serving it with Ollama
 
@@ -136,7 +147,43 @@ Two more fixes on the training side:
   converter (no compiling, in its own venv), and creates an Ollama model with Qwen3's chat template.
   `setup/lora/evaluate_ollama.py` then runs the held-out test through Ollama.
 
-RESULTS_A4
+```bash
+AIDESK_PROFILE=gpu-local uv run python setup/lora/make_dataset.py --out var/lora/dataset-v2.jsonl
+./setup/gpu-stage.sh train
+~/aidesk-gpu/venv/bin/python setup/lora/train.py --data var/lora/dataset-v2.jsonl --out var/lora/qwen3-1.7b-support-v2
+~/aidesk-gpu/venv/bin/python setup/lora/evaluate.py --data var/lora/dataset-v2.jsonl \
+    --adapter var/lora/qwen3-1.7b-support-v2/adapter --out reports/live/lora-eval-v2.json
+```
+
+**Data:** 42 sections, 168 questions; 115 training examples (53 of them verified abstentions) and 37
+held-out examples (16 abstentions) kept, 16 dropped by the style checks. Written by `ollama:qwen3:8b`.
+The adapter's config now names `Qwen/Qwen3-1.7B` as its base.
+
+**Training:** 30 steps over 2 epochs in 60 seconds; loss 1.58 to 0.18.
+
+**Held-out test** (37 examples from four articles the adapter never saw; the same system prompt for both):
+
+| | Base Qwen3-1.7B | With the v2 adapter |
+|---|---|---|
+| Style correct overall | 0.595 | **0.838** |
+| Answerable (21): cites [1]/[2], no refusal, 1 to 5 sentences | 0.286 | **0.762** |
+| ...of which it refused a question the sources did answer | 15 of 21 | 4 of 21 |
+| Unanswerable (16): says it could not find it | 1.00 | 0.938 |
+| Mean sentences per answer | 3.33 | 2.10 |
+| Seconds per answer (greedy, 4-bit, T4) | 0.73 | 0.51 |
+
+The base model shows the other side of the new prompt: told firmly to abstain when the sources do not
+answer, the 1.7B model abstained almost everywhere, refusing 15 of 21 questions it could have answered.
+The adapter learned where the line is: it answers three in four of the answerable questions in the house
+style and abstains on 15 of 16 of the others. Lab 08's v1 adapter could not abstain at all (0 of 2).
+
+**What the export caught:** `convert_hf_to_gguf.py` failed with
+`AttributeError: 'list' object has no attribute 'keys'` while reading the tokenizer. The merge had saved
+the tokenizer with transformers 5 (the GPU venv), and the converter's own venv pins transformers 4,
+which reads `tokenizer_config.json` differently. The adapter never changes the tokenizer, so
+`export-ollama.sh` now copies Qwen's original tokenizer files into the merged model before converting.
+
+RESULTS_A4_OLLAMA
 
 ---
 

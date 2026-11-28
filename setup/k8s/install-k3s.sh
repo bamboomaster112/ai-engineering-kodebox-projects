@@ -66,6 +66,9 @@ metadata:
   name: nvidia
 handler: nvidia
 YAML
+  # The chart only schedules on nodes labelled as having an NVIDIA GPU, normally by Node Feature
+  # Discovery. One known node does not need NFD: label it directly.
+  kubectl label node --all nvidia.com/gpu.present=true --overwrite >/dev/null
   helm repo add nvdp https://nvidia.github.io/k8s-device-plugin --force-update >/dev/null
   helm upgrade --install nvdp nvdp/nvidia-device-plugin --version "$DEVICE_PLUGIN_VERSION" \
     --namespace nvidia-device-plugin --create-namespace -f "$REPO/k8s/llmd/nvidia-device-plugin.values.yaml" --wait

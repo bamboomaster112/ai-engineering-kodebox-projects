@@ -15,17 +15,17 @@ wait_port() { for _ in $(seq 1 "${2:-40}"); do up "$1" && return 0; sleep 0.5; d
 # ---- tools: started once and left running, so traces survive app restarts --------------------
 PHOENIX="$HOME/phoenix/venv/bin/phoenix"
 SEARXNG_PY="$HOME/searxng/venv/bin/python"
-if ! tmux has-session -t aidesk-tools 2>/dev/null; then
+if ! tmux has-session -t =aidesk-tools 2>/dev/null; then
   if [ -x "$PHOENIX" ] || [ -x "$SEARXNG_PY" ]; then tmux new-session -d -s aidesk-tools -n shell; fi
   if [ -x "$PHOENIX" ]; then
-    tmux new-window -t aidesk-tools -n phoenix "env PHOENIX_HOST=127.0.0.1 PHOENIX_PORT=6006 \
+    tmux new-window -t =aidesk-tools: -n phoenix "env PHOENIX_HOST=127.0.0.1 PHOENIX_PORT=6006 \
       PHOENIX_GRPC_PORT=4317 PHOENIX_GRPC_HOST=127.0.0.1 PHOENIX_HOST_ROOT_PATH=/phoenix \
       PHOENIX_WORKING_DIR=$HOME/phoenix/data \
       PHOENIX_DEFAULT_RETENTION_POLICY_DAYS=${PHOENIX_RETENTION_DAYS:-14} \
       $PHOENIX serve 2>&1 | tee -a $HOME/phoenix/phoenix.log"
   fi
   if [ -x "$SEARXNG_PY" ]; then
-    tmux new-window -t aidesk-tools -n searxng "cd $HOME/searxng/src && \
+    tmux new-window -t =aidesk-tools: -n searxng "cd $HOME/searxng/src && \
       env SEARXNG_SETTINGS_PATH=$HOME/searxng/settings.yml $SEARXNG_PY -m searx.webapp 2>&1 | tee -a $HOME/searxng/searxng.log"
   fi
 fi
@@ -43,10 +43,10 @@ CAPS="$APP_ENV"
 # Index first (before stopping anything), so a failure here never leaves you with no services.
 env $CAPS "$BIN" ingest | grep -E '"(documents|chunks|dense|dense_note)"' | tr -d ' \n' && echo \
   || echo "warning: indexing failed; the previous index is kept"
-tmux kill-session -t aidesk 2>/dev/null || true
+tmux kill-session -t =aidesk 2>/dev/null || true
 tmux new-session -d -s aidesk -n api "env $CAPS AIDESK_A2A_URL=http://127.0.0.1:8002 $BIN serve --port 8000 2>&1 | tee -a $REPO/var/api.log"
-tmux new-window -t aidesk -n mcp "env $CAPS $BIN mcp --http --port 8001 2>&1 | tee -a $REPO/var/mcp.log"
-tmux new-window -t aidesk -n a2a "env $CAPS $BIN a2a --port 8002 2>&1 | tee -a $REPO/var/a2a.log"
+tmux new-window -t =aidesk: -n mcp "env $CAPS $BIN mcp --http --port 8001 2>&1 | tee -a $REPO/var/mcp.log"
+tmux new-window -t =aidesk: -n a2a "env $CAPS $BIN a2a --port 8002 2>&1 | tee -a $REPO/var/a2a.log"
 
 for port in 8000 8001 8002; do
   wait_port "$port" 40 && echo "port $port: up" || echo "port $port: NOT up"

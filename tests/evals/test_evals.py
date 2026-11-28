@@ -56,6 +56,14 @@ def judge(question: str, answer: str, sources: list[dict], history: list[str] | 
         Judgement, role="judge", purpose="judge", max_tokens=1500)
 
 
+def judge_available() -> bool:
+    """The judge stays on KodeKey in every profile. Without a key, the judge scores are skipped."""
+    settings = get_settings()
+    route = settings.route_for("judge")
+    cfg = settings.providers.get(route.provider)
+    return settings.provider == "fake" or bool(cfg and (cfg.api_key or not cfg.needs_key))
+
+
 def load(name: str) -> list[dict]:
     return [json.loads(line) for line in (HERE / name).read_text().splitlines() if line.strip()]
 
@@ -100,6 +108,7 @@ def results():
     setup_tracing("aidesk-evals")
     meta = ingest()
     support.reset_graph()
+    judged = judge_available()
 
     rows = []
     for case in load("golden_support.jsonl"):
@@ -129,8 +138,9 @@ def results():
                 art = get_article(h["id"].split("#")[0])
                 text = " ".join(s["text"] for s in art["sections"] if s["section"] == h["section"]) if art else ""
                 sources.append({"text": text})
-            j = judge(case["question"], answer, sources, case.get("history"))
-            row.update(faithfulness=j.faithfulness, relevancy=j.relevancy, judge_reason=j.reason[:300])
+            if judged:
+                j = judge(case["question"], answer, sources, case.get("history"))
+                row.update(faithfulness=j.faithfulness, relevancy=j.relevancy, judge_reason=j.reason[:300])
         rows.append(row)
 
     probes = []
@@ -163,6 +173,7 @@ def results():
         "profile": settings.profile,
         "routes": {role: str(r) for role, r in settings.routes.items()},
         "dense_index": bool(meta.get("dense")),
+        "judged": judged,
         "questions": len(rows),
         "retrieval_hit_rate": mean(answerable, "hit"),
         "fact_rate": mean(answerable, "fact"),
@@ -201,6 +212,8 @@ def results():
 
 @pytest.mark.parametrize("metric", sorted(THRESHOLDS))
 def test_quality_thresholds(results, metric):
+    if metric in {"faithfulness", "relevancy"} and not results["summary"]["judged"]:
+        pytest.skip("no key for the KodeKey judge on this box")
     assert results["summary"][metric] >= THRESHOLDS[metric], results["summary"]
 
 

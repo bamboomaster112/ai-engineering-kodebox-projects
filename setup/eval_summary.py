@@ -12,7 +12,8 @@ from pathlib import Path
 path = Path(sys.argv[1] if len(sys.argv) > 1 else "reports/live/support-evals.json")
 report = json.loads(path.read_text())
 s = report["summary"]
-print(f"{report['when']}  profile={s['profile']}  dense={s['dense_index']}  questions={s['questions']}")
+print(f"{report['when']}  profile={s['profile']}  dense={s['dense_index']}  questions={s['questions']}  "
+      f"judged={s.get('judged', True)}")
 for key in ("retrieval_hit_rate", "fact_rate", "cited_expected_doc_rate", "faithfulness", "relevancy",
             "abstention_rate"):
     print(f"  {key:<26} {s[key]:<6} (threshold {report['thresholds'][key]})")

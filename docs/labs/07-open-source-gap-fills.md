@@ -279,7 +279,10 @@ come from there.
 
 **KodeKey use for the whole of phase 7** (by AI Desk's ledger, KodeKey calls only): about 380k tokens.
 That covers the retrieval evaluations, two full runs of the 48-question gate, the fresh-clone run and the
-smoke tests. Local Ollama calls are free and do not count against `AIDESK_DAILY_TOKEN_CAP`.
+smoke tests. Over the same period the KodeKey dashboard's allowance went from 1,201,125 to 1,154,179
+tokens (about 47k), so KodeKey's meter counts far less than raw input plus output tokens. Local Ollama
+calls are free and do not count against `AIDESK_DAILY_TOKEN_CAP`. The AI Engineering box ran for about an
+hour at 8 credits an hour (356 to 349 credits).
 
 ## Troubleshooting
 

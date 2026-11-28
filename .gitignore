@@ -21,3 +21,6 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+
+# Unsloth writes compiled kernels next to the script that imports it
+unsloth_compiled_cache/

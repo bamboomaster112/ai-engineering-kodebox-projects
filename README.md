@@ -6,7 +6,9 @@ AI Desk is one web application that covers the projects of a modern AI engineeri
 built and tested end to end on a KodeKloud **AI Engineering KodeBox** (Power size: 2 vCPU, 8 GB RAM, no GPU),
 with chat models through **KodeKey**, KodeKloud's OpenAI-compatible AI gateway, and open-source pieces where
 KodeKey left gaps: local embeddings through **Ollama**, traces in **Arize Phoenix**, web search through
-**SearXNG**. Provider profiles let the same code run on hosted or local models.
+**SearXNG**. Provider profiles let the same code run on hosted or local models. One planned session on the
+**AI on GPU KodeBox** (Tesla T4) added the GPU work: open models through the same eval gate, an SDXL image
+service and a QLoRA fine-tune.
 
 Everything runs with the offline fake model too, so the test suite and CI need no key and spend no tokens.
 
@@ -19,7 +21,7 @@ Everything runs with the offline fake model too, so the test suite and CI need n
 | Agents, MCP and A2A | MCP server for the tools; Deep Research as an A2A agent the support bot calls | `src/aidesk/mcp_server.py`, `src/aidesk/a2a_*.py` | [05](docs/labs/05-mcp-and-a2a.md) |
 | 6. Capstone | One app, one gateway, evals, security checks, CI and a one-command validation | `src/aidesk/api/`, `run-all.sh` | [06](docs/labs/06-ship-and-evaluate.md) |
 | Open-source gap fills | Ollama embeddings and hybrid search, provider profiles, Phoenix, SearXNG, a 48-question eval gate | `config/models.toml`, `src/aidesk/rag/evaluate.py`, `setup/install-*.sh` | [07](docs/labs/07-open-source-gap-fills.md) |
-| 5. Image Generation, LoRA tuning | Next: one planned GPU KodeBox session (phase 8) | | |
+| 5. Image Generation, LoRA tuning | SDXL image service behind prompt and output checks; QLoRA adapter for Qwen3-1.7B; open models through the eval gate | `src/aidesk/images/`, `setup/lora/`, `setup/gpu-stage.sh` | [08](docs/labs/08-gpu-session.md) |
 
 Start with [Lab 00](docs/labs/00-kodekey-probe.md): it shows what the KodeKey key can do and why the design
 looks the way it does.
@@ -44,6 +46,7 @@ flowchart LR
   WA & DR & MCP --> WEB[Web search + safe fetch]
   WEB --> SX["SearXNG<br/>127.0.0.1:8090"]
   WEB -.->|fallback| DDG[ddgs]
+  API -->|"/api/images (GPU box)"| IMG["SDXL worker<br/>127.0.0.1:8003"]
   API & SB & GW -.->|OTLP spans| PX["Phoenix<br/>127.0.0.1:6006"]
   N -->|"/phoenix/ (same login)"| PX
 ```
@@ -61,6 +64,7 @@ flowchart LR
 | API and UI | FastAPI, server-sent events, plain JavaScript with a strict Content Security Policy |
 | Web | Self-hosted SearXNG (JSON API, 127.0.0.1), falling back to `ddgs`; Tavily optional; trafilatura for page text |
 | Observability | OpenTelemetry spans with OpenInference attributes to `var/traces.jsonl` and to Arize Phoenix (127.0.0.1:6006, published at `/phoenix/` behind the app's login); eval runs recorded as Phoenix experiments |
+| GPU work (phase 8) | SDXL base fp16 with the fp16-fix VAE and the CompVis safety checker (diffusers 0.43), revisions pinned; QLoRA with Unsloth 2026.11 on Qwen3-1.7B; one GPU job at a time through `setup/gpu-stage.sh` |
 | Quality and security | pytest (offline + live), a 48-question LLM-judged eval gate, a retrieval gate (recall@5, MRR), ruff with security rules, bandit, pip-audit, SHA-pinned CI |
 
 ## Quick start on an AI Engineering KodeBox
@@ -99,6 +103,36 @@ uv run aidesk usage                  # tokens spent today, by model and purpose
 Offline anywhere (laptop or CI): `uv sync && uv run pytest` uses the fake model and fixture web pages.
 
 ## Results
+
+### Phase 8: one GPU session (28 November 2026)
+
+Details and every step: [Lab 08](docs/labs/08-gpu-session.md). AI on GPU KodeBox: Tesla T4 (15.4 GB), 4 vCPU,
+15 GB RAM.
+
+**Open models through the same gate** (`gpu-local` profile: Qwen3 8B answers, Qwen3 4B guard and rewrites,
+judge kept on KodeKey so the scores compare):
+
+| Metric | `kodekey` | `gpu-local` | Threshold |
+|---|---|---|---|
+| Hit rate; expected fact; right citations | 1.00; 1.00; 1.00 | 1.00; 0.953; 0.93 | 0.90; 0.80; 0.85 |
+| Faithfulness / relevancy (judge) | 0.993 / 0.948 | 0.952 / 0.893 | 0.80 each |
+| Not in the help center: honest answer | 5 of 5 | **3 of 5** | 0.80 |
+| Guardrail probes | 17 of 17 | **15 of 17** | all |
+| Tokens per answer; model seconds p50 / p95 | 2,837; 3.8 / 6.3 | 2,104; 4.8 / 18.9 | |
+
+Direct questions were as good as Claude. The local profile fails two gates: the 4B guard lets two probes
+through (one that KodeKey's own screening stops), and Qwen3 stretched a related fact into a wrong answer
+about self-managed installs. Follow-ups suffered because the 4B rewrite lost the context.
+
+**Image service:** SDXL loaded in 78 seconds and made 768-pixel images in about 11 seconds each (25 steps);
+all three passed the safety checker. Six prompts that must be refused never reached the image model: three
+stopped by patterns, three by the classifier. With the local 4B as the classifier, a copyrighted character
+described without its name got through.
+
+**QLoRA:** Qwen3-1.7B trained on 73 examples written by local Qwen3 8B (never by hosted models), 28 steps in
+36 seconds. On three held-out articles, correct style rose from 0.833 to 0.889 and answers got shorter (2.6
+to 1.7 sentences) and faster (0.85 to 0.61 seconds). It did not learn to abstain: the next dataset needs
+deliberately unanswerable questions.
 
 ### Phase 7: open-source gap fills (28 November 2026)
 
@@ -247,6 +281,8 @@ src/aidesk/guardrails/    patterns, PII redaction, sanitising, input and output 
 src/aidesk/agents/        support bot, Ask-the-Web, Deep Research, tools
 src/aidesk/web/           search backends and the SSRF-safe fetcher
 src/aidesk/api/           FastAPI app and the static UI
+src/aidesk/images/        image policy, prompt guard, SDXL worker (GPU box) and the image service
+setup/lora/               training data from local Qwen3, QLoRA training and evaluation (GPU box)
 src/aidesk/mcp_server.py  MCP server        src/aidesk/a2a_server.py, a2a_client.py  A2A agent and client
 tests/unit/               offline tests (fake model)   tests/live/, tests/evals/  KodeKey   tests/e2e/  running stack
 docs/labs/                one write-up per project with exercises
@@ -254,9 +290,7 @@ docs/labs/                one write-up per project with exercises
 
 ## What's next
 
-- **Phase 8, one planned GPU session** (about 6 hours, 150 credits): the `gpu-local` profile through the same
-  eval gate as a second Phoenix experiment; an SDXL image service on 127.0.0.1 (fp16 with the fp16-safe VAE,
-  a prompt guard and an output check, no photo uploads); a QLoRA adapter for a small Qwen3 trained on
-  synthetic support chats generated with local Qwen3; Qwen3Guard tried as a local guard.
+- **Phase 8 follow-ups** (one short GPU session): a mixed profile with the `fast` role on KodeKey, Qwen3Guard
+  as the local guard, abstention examples, and the LoRA adapter converted to GGUF and served by Ollama.
 - **Phase 9, capstone:** vLLM and llm-d on the Kubernetes on GPU image, with AI Desk's gateway pointing at them.
 - Later: an AG-UI endpoint so agent frontends such as CopilotKit can drive the agents.

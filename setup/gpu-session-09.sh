@@ -102,12 +102,17 @@ step_down() {
   ./setup/gpu-stage.sh status
 }
 
+K8S_FAILED=0
 for s in "${STEPS[@]}"; do
+  if [ "$s" = "llmd-gate" ] && [ "$K8S_FAILED" = 1 ]; then
+    note "{\"step\": \"$s\", \"skipped\": \"k8s failed\"}"; continue
+  fi
   started=$(date +%s)
   echo "=== $s ($(date -u +%H:%M:%S) UTC)"
   "step_$s" > "$OUT/$s.log" 2>&1
   rc=$?
   tail -n 3 "$OUT/$s.log"
+  [ "$s" = "k8s" ] && [ $rc -ne 0 ] && K8S_FAILED=1
   note "{\"step\": \"$s\", \"exit\": $rc, \"seconds\": $(( $(date +%s) - started ))}"
 done
 echo "SESSION09_DONE"

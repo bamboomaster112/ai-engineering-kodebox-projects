@@ -5,8 +5,7 @@
 #
 # Conversion uses llama.cpp's own Python converter (no compiling) in a separate small venv, so the GPU
 # venv's torch is never touched. q8_0 keeps the quality of the fp16 merge at half the size. The chat
-# template and stop settings are copied from the Ollama library's Qwen3, so the model behaves like the
-# other Qwen3 models in AI Desk (thinking switch included). Everything stays on 127.0.0.1.
+# template is ChatML with thinking always off, as in training. Everything stays on 127.0.0.1.
 set -euo pipefail
 RUN_DIR="${1:?usage: $0 <run dir with adapter/> <ollama model name>}"
 NAME="${2:?usage: $0 <run dir> <ollama model name>}"
@@ -49,11 +48,27 @@ GGUF="$RUN_DIR/$(echo "$NAME" | tr ':/' '--')-q8_0.gguf"
 ls -la "$GGUF"
 
 echo "== 4/4 ollama create $NAME"
-ollama list | grep -q '^qwen3:4b' || ollama pull qwen3:4b
+# The adapter was trained with thinking off (an empty <think></think> block at the start of every answer).
+# Ollama's Qwen3 template only turns thinking off for models it knows can think, so a copy of it let this
+# model think out loud. This ChatML template always opens the answer the way the training data did.
 {
   echo "FROM $(realpath "$GGUF")"
-  echo 'TEMPLATE """'"$(ollama show qwen3:4b --template)"'"""'
-  ollama show qwen3:4b --parameters | awk 'NF>=2 {k=$1; $1=""; sub(/^ /,""); print "PARAMETER", k, $0}'
+  cat <<'TEMPLATE'
+TEMPLATE """{{- range $i, $_ := .Messages }}
+{{- $last := eq (len (slice $.Messages $i)) 1 -}}
+<|im_start|>{{ .Role }}
+{{ .Content }}<|im_end|>
+{{ if and $last (ne .Role "assistant") }}<|im_start|>assistant
+<think>
+
+</think>
+
+{{ end }}
+{{- end }}"""
+PARAMETER stop "<|im_start|>"
+PARAMETER stop "<|im_end|>"
+PARAMETER temperature 0.2
+TEMPLATE
   echo 'LICENSE """Apache-2.0 (Qwen3-1.7B by Qwen; LoRA adapter trained for AI Desk on data written by local Qwen3)"""'
 } > "$RUN_DIR/Modelfile"
 ollama create "$NAME" -f "$RUN_DIR/Modelfile"

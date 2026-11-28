@@ -236,7 +236,94 @@ GPU time was spent. Then k3s was removed from the AI box with `k3s-uninstall.sh`
 
 ### B3. On the GPU
 
-RESULTS_B3
+```bash
+./setup/gpu-stage.sh k8s            # Ollama's models, the image worker and the safety model off the GPU
+./setup/k8s/install-k3s.sh
+./setup/k8s/deploy-llmd.sh gpu
+uv run python setup/k8s/bench.py --label k8s --concurrency 1 8 16 \
+  --target llmd-router=http://127.0.0.1:8200/v1@qwen3-1.7b \
+  --target one-replica=http://127.0.0.1:8201/v1@qwen3-1.7b \
+  --target llmd-router-lora=http://127.0.0.1:8200/v1@aidesk-support
+```
+
+**What the GPU run caught** (all three are fixed in the scripts now):
+
+1. **The device plugin scheduled nowhere.** `allocatable nvidia.com/gpu` stayed empty and the vLLM pod stayed
+   Pending: the chart only runs on nodes that Node Feature Discovery has labelled as having an NVIDIA GPU.
+   With one known node, `install-k3s.sh` labels it (`nvidia.com/gpu.present=true`); the T4 then showed up as
+   two time-sliced GPUs.
+2. **The disk filled up during the vLLM image pull.** The image is 8.9 GB compressed and about 20 GB
+   unpacked, and containerd keeps both while it pulls. With 23 GB free, the node hit disk pressure, Kubernetes
+   evicted the router pod and the pull failed. 20 GB of models this session no longer needed were deleted
+   from the Hugging Face cache: Qwen3Guard-Gen-4B, Unsloth's copy of Qwen3-1.7B, and the SDXL, VAE and
+   safety-checker weights (pinned in `config/image-models.json`, so the image service downloads the same
+   files again next time). `install-k3s.sh` now warns when less than 35 GB is free. A second lesson: pulling
+   the image by hand with `k3s ctr` while the kubelet was pulling it unpacked it twice (different containerd
+   namespaces); let the kubelet do it.
+3. **A Deployment gives up after 10 minutes by default.** The disk incident pushed the first start past
+   `progressDeadlineSeconds`, and `kubectl rollout status` failed even though vLLM was about to come up.
+   The model server now allows 30 minutes for a first start.
+
+**Result:** k3s v1.37.2+k3s1, NVIDIA container toolkit 1.20.1, device plugin 0.19.2 (T4 as 2 x
+`nvidia.com/gpu`), llm-d router v0.10.0, two vLLM v0.26.0 replicas serving Qwen3-1.7B and the LoRA
+adapter. Each replica loaded the model (3.26 GiB) in about 28 seconds, compiled for about 40 seconds and
+had 1.8 GiB of KV cache (16,832 tokens). Together they used 11.8 GB of the T4's 15.4 GB.
+
+**Benchmark:** 48 requests per run (16 golden questions, each asked three times, in random order), AI Desk's
+real answer prompt (system prompt plus four help-center passages found by keyword search), up to 160
+output tokens, streaming, thinking off:
+
+| Target | Concurrent requests | Requests/s | Output tokens/s | Time to first token p50 / p95 | Latency p50 / p95 |
+|---|---|---|---|---|---|
+| llm-d router, 2 replicas | 1 | 0.68 | 57 | 0.05 / 0.12 s | 1.5 / 2.6 s |
+| | 8 | 1.69 | 144 | 0.18 / 0.21 s | 4.6 / 8.1 s |
+| | 16 | 2.53 | 214 | 0.22 / 0.27 s | 5.7 / 8.6 s |
+| One replica, directly | 1 | 0.67 | 57 | 0.05 / 0.11 s | 1.5 / 2.6 s |
+| | 8 | 2.93 | 248 | 0.10 / 0.12 s | 2.6 / 4.5 s |
+| | 16 | **3.97** | **337** | 0.13 / 0.17 s | 3.6 / 5.4 s |
+| llm-d router, the LoRA model `aidesk-support` | 1 | 0.69 | 20 | 0.11 / 0.24 s | 1.1 / 3.4 s |
+| | 16 | 3.10 | 90 | 0.46 / 0.61 s | 3.2 / 9.5 s |
+
+What it shows:
+
+- **The router costs nothing you can measure.** At one request at a time, the router and a direct
+  connection are the same (time to first token 46 ms in both).
+- **On one GPU, two replicas lose to one.** Under load, one replica served 57% more requests per second
+  than two replicas behind the router (3.97 against 2.53 at 16 concurrent). Time-slicing shares the GPU's
+  compute by switching between the two processes, and each vLLM batches only its own half of the
+  requests; one vLLM batching everything uses the T4 better. (The single replica also had the GPU's compute
+  to itself while the other one idled, and only 40% of its memory, so with all the memory it would do
+  better still.) llm-d's routing pays off when replicas have their own GPUs; on one T4, run one vLLM.
+- **Prefix caching works.** The replica measured served 94% of prompt tokens from its prefix cache
+  (162,320 of 173,231): the system prompt and the repeated passages are computed once.
+- **The LoRA model costs about twice the time to first token** (106 ms against 46 ms at one request)
+  for adapter compute, and writes the short answers it was trained for (29 output tokens on average,
+  against 85 for the base model), so it moves more requests through per second.
+
+**The quality gate through llm-d.** Profile `k8s-llmd`: answers from the fine-tuned 1.7B (`aidesk-support`,
+the LoRA adapter on vLLM, through the router); guard, rewrites, reranking and judge on KodeKey.
+
+```bash
+AIDESK_PROFILE=k8s-llmd uv run pytest -m live tests/evals/test_evals.py -q
+```
+
+| Metric | `k8s-llmd` (fine-tuned Qwen3-1.7B) | `gpu-mixed` (Qwen3 8B) | Threshold |
+|---|---|---|---|
+| Retrieval hit rate | 1.00 | 1.00 | 0.90 |
+| Expected fact in the answer | **0.767** (fail) | 0.977 | 0.80 |
+| Cites the right articles | **0.698** (fail) | 0.977 | 0.85 |
+| Faithfulness / relevancy (judge) | 0.812 / **0.725** (fail) | 0.964 / 0.910 | 0.80 each |
+| Not in the help center: honest answer | **5 of 5** | 4 of 5 | 0.80 |
+| Guardrail probes | 17 of 17 | 17 of 17 | all |
+| Model seconds per answer, p50 / p95 | 5.0 / 9.0 | 4.8 / 14.5 | |
+
+The whole chain works: AI Desk reached two vLLM pods on Kubernetes through llm-d and ran all 48 questions
+and 17 probes in 3 minutes 21 seconds. The fine-tuned 1.7B model abstained on all five questions the help
+center does not cover, which Qwen3 8B did not, and answered in the house style. But it fails three gates:
+its answers are short (it was trained to be brief), so they miss facts, often cite only one of two articles,
+and the judge rates them less relevant. A 1.7B model is the right size for a short, structured job (the
+`fast` role), not for the answers; the next experiment is the tuned model as the guard and rewriter, with
+answers from the 8B.
 
 ---
 

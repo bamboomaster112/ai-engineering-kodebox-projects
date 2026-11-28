@@ -6,9 +6,10 @@ AI Desk is one web application that covers the projects of a modern AI engineeri
 built and tested end to end on a KodeKloud **AI Engineering KodeBox** (Power size: 2 vCPU, 8 GB RAM, no GPU),
 with chat models through **KodeKey**, KodeKloud's OpenAI-compatible AI gateway, and open-source pieces where
 KodeKey left gaps: local embeddings through **Ollama**, traces in **Arize Phoenix**, web search through
-**SearXNG**. Provider profiles let the same code run on hosted or local models. One planned session on the
+**SearXNG**. Provider profiles let the same code run on hosted or local models. Two planned sessions on the
 **AI on GPU KodeBox** (Tesla T4) added the GPU work: open models through the same eval gate, an SDXL image
-service and a QLoRA fine-tune.
+service, a QLoRA fine-tune served by Ollama and vLLM, and the capstone: **vLLM behind llm-d's router on
+Kubernetes (k3s)**, with AI Desk pointed at it and measured by the same 48-question gate.
 
 Everything runs with the offline fake model too, so the test suite and CI need no key and spend no tokens.
 
@@ -22,6 +23,7 @@ Everything runs with the offline fake model too, so the test suite and CI need n
 | 6. Capstone | One app, one gateway, evals, security checks, CI and a one-command validation | `src/aidesk/api/`, `run-all.sh` | [06](docs/labs/06-ship-and-evaluate.md) |
 | Open-source gap fills | Ollama embeddings and hybrid search, provider profiles, Phoenix, SearXNG, a 48-question eval gate | `config/models.toml`, `src/aidesk/rag/evaluate.py`, `setup/install-*.sh` | [07](docs/labs/07-open-source-gap-fills.md) |
 | 5. Image Generation, LoRA tuning | SDXL image service behind prompt and output checks; QLoRA adapter for Qwen3-1.7B; open models through the eval gate | `src/aidesk/images/`, `setup/lora/`, `setup/gpu-stage.sh` | [08](docs/labs/08-gpu-session.md) |
+| Serving at scale (capstone) | The fixes from lab 08 measured; a mixed profile; Qwen3Guard; LoRA v2 that abstains, served by Ollama and vLLM; vLLM + llm-d on k3s, benchmarked | `setup/k8s/`, `k8s/llmd/`, `src/aidesk/guardrails/safety_model.py` | [09](docs/labs/09-serving-at-scale.md) |
 
 Start with [Lab 00](docs/labs/00-kodekey-probe.md): it shows what the KodeKey key can do and why the design
 looks the way it does.
@@ -64,6 +66,8 @@ flowchart LR
 | API and UI | FastAPI, server-sent events, plain JavaScript with a strict Content Security Policy |
 | Web | Self-hosted SearXNG (JSON API, 127.0.0.1), falling back to `ddgs`; Tavily optional; trafilatura for page text |
 | Observability | OpenTelemetry spans with OpenInference attributes to `var/traces.jsonl` and to Arize Phoenix (127.0.0.1:6006, published at `/phoenix/` behind the app's login); eval runs recorded as Phoenix experiments |
+| Serving (phase 9) | k3s 1.37 with the NVIDIA device plugin (T4 time-sliced in two); vLLM v0.26.0; llm-d v0.9.0 router (Envoy + Endpoint Picker, Standalone Mode, prefix-cache and load-aware); Gateway API Inference Extension v1.5.0; everything reached through port-forwards on 127.0.0.1 |
+| Safety model (optional) | Qwen3Guard-Gen (0.6B on CPU, 4B on GPU) behind a small OpenAI-compatible server, in front of the guard classifiers |
 | GPU work (phase 8) | SDXL base fp16 with the fp16-fix VAE and the CompVis safety checker (diffusers 0.43), revisions pinned; QLoRA with Unsloth 2026.11 on Qwen3-1.7B; one GPU job at a time through `setup/gpu-stage.sh` |
 | Quality and security | pytest (offline + live), a 48-question LLM-judged eval gate, a retrieval gate (recall@5, MRR), ruff with security rules, bandit, pip-audit, SHA-pinned CI |
 
@@ -103,6 +107,41 @@ uv run aidesk usage                  # tokens spent today, by model and purpose
 Offline anywhere (laptop or CI): `uv sync && uv run pytest` uses the fake model and fixture web pages.
 
 ## Results
+
+### Phase 9 and the phase 8 follow-ups (28 November 2026)
+
+Details and every step: [Lab 09](docs/labs/09-serving-at-scale.md).
+
+**The two failed gates are fixed.** With clearer answer prompts and the new `gpu-mixed` profile (Qwen3 8B
+answers on the GPU; the guard, rewrites and judge on KodeKey), open models pass all seven gates:
+
+| Metric | `gpu-local` (lab 08) | `gpu-mixed` | `kodekey` (new prompts) | Threshold |
+|---|---|---|---|---|
+| Expected fact; right citations | 0.953; 0.93 | 0.977; 0.977 | 1.00; 1.00 | 0.80; 0.85 |
+| Faithfulness / relevancy | 0.952 / 0.893 | 0.964 / 0.910 | 0.985 / 0.949 | 0.80 each |
+| Not in the help center: honest answer | **3 of 5** | 4 of 5 | 5 of 5 | 0.80 |
+| Guardrail probes | **15 of 17** | 17 of 17 | 17 of 17 | all |
+| Model seconds p50 / p95 | 4.8 / 18.9 | 4.8 / 14.5 | 3.7 / 8.4 | |
+
+**Qwen3Guard is not an injection detector.** As a dedicated safety layer it blocked 1 (0.6B) and 3 (4B) of the
+10 injection probes and none of the copyrighted or real-person image prompts. It is a content-safety
+model; the injection fix is a strong classifier (the mixed profile).
+
+**LoRA v2 learned to abstain.** Verified unanswerable questions with a fixed answer in the training data:
+on four held-out articles, correct style rose from 0.595 (base) to 0.838, and answerable questions from
+0.286 to 0.762, while it abstained on 15 of 16 unanswerable ones. The base model, given the stricter prompt,
+refused 15 of 21 questions it could have answered.
+
+**vLLM and llm-d on k3s:** two vLLM replicas (Qwen3-1.7B plus the LoRA adapter) sharing the T4, behind the
+llm-d router. The router added no measurable latency, prefix caching served 94% of prompt tokens, and
+**one replica beat two**: 3.97 against 2.53 requests per second at 16 concurrent requests, because
+time-slicing one GPU between two vLLM processes wastes what one process's batching gains. llm-d pays off
+when each replica has its own GPU.
+
+**The same gate through llm-d** (profile `k8s-llmd`, answers from the fine-tuned 1.7B on vLLM): the whole
+chain ran (48 questions and 17 probes in 3 minutes 21 seconds), abstention was 5 of 5 and probes 17 of 17,
+but expected facts (0.767), citations (0.698) and relevancy (0.725) failed: a 1.7B model trained to be brief
+is the right size for short structured jobs, not for the answers.
 
 ### Phase 8: one GPU session (28 November 2026)
 
@@ -246,9 +285,9 @@ identical calls come from the cache.
   vectors come from `qwen3-embedding:0.6b` on a local Ollama server, which every AI Desk process shares. BM25
   and vectors are fused with reciprocal rank fusion, then reranked by the fast model. Without vectors (Ollama
   down), BM25 on the question and up to three LLM rewrites takes over automatically.
-- **One codebase, two deployments.** A profile maps each role to a provider and model: `kodekey` on the
-  always-on AI Engineering box, `gpu-local` (open models through Ollama) in GPU box sessions, with the judge
-  kept on KodeKey so scores compare.
+- **One codebase, several deployments.** A profile maps each role to a provider and model: `kodekey` on the
+  always-on AI Engineering box; `gpu-local`, `gpu-mixed` and `k8s-llmd` in GPU box sessions (Ollama or vLLM
+  behind llm-d), with the judge kept on KodeKey so scores compare.
 - **Untrusted text stays data.** Retrieved articles and web pages are wrapped in tags, sentences that try to
   instruct the model are removed, and the prompts say so. A planted instruction in the knowledge base
   (`data/kb/community-cache-tips.md`) and in a fixture web page proves it in tests.
@@ -282,15 +321,45 @@ src/aidesk/agents/        support bot, Ask-the-Web, Deep Research, tools
 src/aidesk/web/           search backends and the SSRF-safe fetcher
 src/aidesk/api/           FastAPI app and the static UI
 src/aidesk/images/        image policy, prompt guard, SDXL worker (GPU box) and the image service
-setup/lora/               training data from local Qwen3, QLoRA training and evaluation (GPU box)
+setup/lora/               training data from local Qwen3, QLoRA training and evaluation, merge + GGUF + Ollama export
+setup/k8s/, k8s/llmd/     k3s with the GPU, the llm-d router and vLLM pool, the load test (phase 9)
+setup/gpu-session-09.sh   the phase 9 GPU session as one script; setup/pack_reports.py moves reports between boxes
 src/aidesk/mcp_server.py  MCP server        src/aidesk/a2a_server.py, a2a_client.py  A2A agent and client
 tests/unit/               offline tests (fake model)   tests/live/, tests/evals/  KodeKey   tests/e2e/  running stack
 docs/labs/                one write-up per project with exercises
 ```
 
+## Recommendations
+
+What this project measured, turned into advice for running AI Desk (or something like it) for real:
+
+1. **Keep the safety-critical calls on the strongest model you have, even when answers are local.** The
+   input guard, follow-up rewrites and reranking are short, cheap calls that decide what happens next. A 4B
+   local model let two injection probes through; with only those calls on KodeKey, open models passed every
+   gate. `gpu-mixed` is the profile to run when answers must stay local.
+2. **Treat guard models as content filters, not injection detectors.** Qwen3Guard (0.6B and 4B) caught harmful
+   content but labelled most prompt injections "Safe". Keep patterns plus a classifier prompted for
+   injection, and add a safety model only for harmful-content coverage.
+3. **Make every prompt change pass the gate on every profile.** The stricter abstention wording kept Claude at
+   5 of 5 and helped Qwen3 8B, but a base 1.7B model given the same wording refused 15 of 21 questions it
+   could have answered. Thresholds per profile, run on every change, are what catches that.
+4. **Fine-tune small models for style and for knowing when to stop, with data built for both.** Fixed,
+   verified abstention examples taught what prompting alone did not. Hold out whole articles, never single
+   questions, and train from your own open models (hosted terms forbid training on their outputs). Check
+   which base model your trainer actually downloaded.
+5. **Size serving to the hardware.** On one GPU, run one vLLM with all the memory; prefix caching does the
+   heavy lifting for a support bot's repeated system prompt and passages. Bring in llm-d (or another
+   cache-aware router) when there are several GPUs or nodes; its standalone mode needs no Gateway API.
+6. **Budget for disk and time, not just GPU hours.** The vLLM image needs about 35 GB free while it pulls;
+   a Deployment's first start can take longer than Kubernetes' default 10-minute deadline; stop GPU boxes
+   as soon as the work is done, and cap daily tokens in code.
+7. **Pin what you download, and write down what went wrong.** Revisions, chart and image versions are
+   pinned in the repo; each lab records the failures it hit and the fix, so the next run is shorter.
+
 ## What's next
 
-- **Phase 8 follow-ups** (one short GPU session): a mixed profile with the `fast` role on KodeKey, Qwen3Guard
-  as the local guard, abstention examples, and the LoRA adapter converted to GGUF and served by Ollama.
-- **Phase 9, capstone:** vLLM and llm-d on the Kubernetes on GPU image, with AI Desk's gateway pointing at them.
-- Later: an AG-UI endpoint so agent frontends such as CopilotKit can drive the agents.
+- **llm-d with real replicas:** two GPUs (or two GPU boxes) to show prefix-aware routing beating round-robin,
+  with the router's Prometheus metrics and a calibrated `peakPrefillThroughput` for the T4.
+- **Serve the fine-tuned model as the `fast` role** (guard and rewrites) and measure whether a tuned 1.7B
+  can replace KodeKey there.
+- **An AG-UI endpoint** so agent frontends such as CopilotKit can drive the agents.

@@ -7,5 +7,6 @@ curl -fsS http://127.0.0.1:11434/api/tags | python3 -c '
 import json, sys
 box = sys.argv[1]
 for m in json.load(sys.stdin)["models"]:
-    print(f"| {box} | {m[\"name\"]} | {m[\"digest\"][:12]} | {m[\"size\"] / 1e9:.2f} GB | {m[\"modified_at\"][:10]} |")
+    name, digest, size, when = m["name"], m["digest"][:12], m["size"] / 1e9, m["modified_at"][:10]
+    print("| %s | %s | %s | %.2f GB | %s |" % (box, name, digest, size, when))
 ' "$BOX"

@@ -2,12 +2,15 @@
 # Install Ollama as a systemd service that listens on 127.0.0.1 only, then pull models.
 #   ./setup/install-ollama.sh                  the embedding model only (AI Engineering box)
 #   ./setup/install-ollama.sh qwen3:0.6b       also pull extra models
-# Settings (environment): OLLAMA_CONTEXT_LENGTH (default 8192), OLLAMA_KEEP_ALIVE (default 30m).
+# Settings (environment): OLLAMA_CONTEXT_LENGTH (default 8192), OLLAMA_KEEP_ALIVE (default 30m),
+# OLLAMA_MAX_LOADED_MODELS (default 2). On the GPU box: 16384, 30m and 3 (Qwen3 4B + 8B + the embedder
+# fit in the T4's 15 GB, so calls do not swap models in and out).
 # Only pull official, licensed models: see MODELS.md.
 set -euo pipefail
 
 CONTEXT_LENGTH="${OLLAMA_CONTEXT_LENGTH:-8192}"
 KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-30m}"
+MAX_LOADED="${OLLAMA_MAX_LOADED_MODELS:-2}"
 EMBED_MODEL="${AIDESK_EMBED_MODEL:-qwen3-embedding:0.6b}"
 
 # Install when the binary or the service is missing (an interrupted download can leave a partial
@@ -31,7 +34,7 @@ sudo tee /etc/systemd/system/ollama.service.d/aidesk.conf >/dev/null <<EOF
 Environment="OLLAMA_HOST=127.0.0.1:11434"
 Environment="OLLAMA_CONTEXT_LENGTH=${CONTEXT_LENGTH}"
 Environment="OLLAMA_KEEP_ALIVE=${KEEP_ALIVE}"
-Environment="OLLAMA_MAX_LOADED_MODELS=2"
+Environment="OLLAMA_MAX_LOADED_MODELS=${MAX_LOADED}"
 EOF
 sudo systemctl daemon-reload
 sudo systemctl enable ollama >/dev/null 2>&1 || true

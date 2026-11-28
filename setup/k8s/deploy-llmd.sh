@@ -4,6 +4,7 @@
 #   ./setup/k8s/deploy-llmd.sh gpu      # vLLM v0.26.0 serving Qwen/Qwen3-1.7B (+ the AI Desk LoRA adapter)
 #   ./setup/k8s/deploy-llmd.sh sim      # llm-d's GPU-free vLLM simulator (dry run on any box)
 #   ./setup/k8s/deploy-llmd.sh down     # remove it all (namespace and router)
+#   LORA=0 ./setup/k8s/deploy-llmd.sh gpu   # without the LoRA adapter
 #
 # Afterwards, on this box only:
 #   http://127.0.0.1:8200/v1   the llm-d router (Envoy + Endpoint Picker): prefix- and load-aware routing
@@ -34,13 +35,13 @@ helm upgrade --install aidesk "$ROUTER_CHART" --version "$ROUTER_VERSION" -n "$N
 
 ADAPTER_DIR="$REPO/var/lora/served"
 render() {  # render() <replicas>: fill in k8s/llmd/modelserver.yaml.tmpl for this mode
-  MODE="$MODE" REPLICAS="$1" HOME_DIR="$HOME" ADAPTER_DIR="$ADAPTER_DIR" VLLM_IMAGE="$VLLM_IMAGE" \
+  LORA="${LORA:-1}" MODE="$MODE" REPLICAS="$1" HOME_DIR="$HOME" ADAPTER_DIR="$ADAPTER_DIR" VLLM_IMAGE="$VLLM_IMAGE" \
   SIM_IMAGE="$SIM_IMAGE" python3 - "$REPO/k8s/llmd/modelserver.yaml.tmpl" <<'PY'
 import json, os, sys
 from pathlib import Path
 from string import Template
 mode, home, adapters = os.environ["MODE"], os.environ["HOME_DIR"], os.environ["ADAPTER_DIR"]
-lora = (Path(adapters) / "aidesk-support" / "adapter_config.json").is_file()
+lora = os.environ.get("LORA", "1") == "1" and (Path(adapters) / "aidesk-support" / "adapter_config.json").is_file()
 if mode == "gpu":
     args = ["Qwen/Qwen3-1.7B", "--served-model-name", "qwen3-1.7b", "--dtype", "half",
             "--max-model-len", "8192", "--gpu-memory-utilization", "0.40", "--max-num-seqs", "32",

@@ -20,6 +20,7 @@ dependencies = [
   "ddgs>=9.16",
   "trafilatura>=2.3",
   "opentelemetry-sdk>=1.45",
+  "opentelemetry-exporter-otlp-proto-http>=1.45",
 ]
 
 [project.scripts]

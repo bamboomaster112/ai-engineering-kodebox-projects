@@ -106,3 +106,37 @@ def test_ddgs_no_results_everywhere_is_empty_not_an_error(monkeypatch):
     monkeypatch.setattr(ddgs, "DDGS", Empty)
     monkeypatch.setattr(search.time, "sleep", lambda s: None)
     assert search._ddgs("zzz", 3) == []
+
+
+def test_searxng_backend_falls_back_to_ddgs(monkeypatch):
+    from aidesk.config import reset_settings
+    from aidesk.web import search
+
+    monkeypatch.setenv("AIDESK_SEARCH", "searxng")
+    reset_settings()
+
+    def down(query, n):
+        raise search.SearchError("SearXNG at http://127.0.0.1:8090 failed: connection refused")
+
+    monkeypatch.setattr(search, "_searxng", down)
+    monkeypatch.setattr(search, "_ddgs", lambda q, n: [search.SearchResult("t", "https://example.org/a", "s")])
+    monkeypatch.setitem(search.BACKENDS, "searxng", search._searxng_then_ddgs)
+    assert [r.url for r in search.web_search("kubernetes rbac")] == ["https://example.org/a"]
+
+
+def test_searxng_results_are_parsed_and_deduplicated(monkeypatch):
+    import httpx
+
+    from aidesk.web import search
+
+    payload = {"results": [{"title": "A", "url": "https://a.org/x", "content": "one"},
+                           {"title": "A again", "url": "https://a.org/x", "content": "dup"},
+                           {"title": "bad", "url": "javascript:alert(1)", "content": ""},
+                           {"title": "B", "url": "https://b.org/y", "content": "two"}]}
+
+    def fake_get(url, params, headers, timeout):
+        assert params["format"] == "json"
+        return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(search.httpx, "get", fake_get)
+    assert [r.url for r in search._searxng("q", 5)] == ["https://a.org/x", "https://b.org/y"]

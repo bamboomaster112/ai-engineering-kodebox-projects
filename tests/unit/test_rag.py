@@ -92,3 +92,50 @@ def test_ingest_falls_back_when_the_budget_is_spent(monkeypatch):
     monkeypatch.setattr(Gateway, "embed", spent)
     meta = ingest()
     assert meta["dense"] is False and meta["chunks"] > 0
+
+
+def test_index_rebuilds_when_the_embedding_setup_changes(monkeypatch):
+    from aidesk.config import reset_settings
+    from aidesk.rag.store import ensure_index, index_meta, ingest
+
+    first = ingest()
+    assert ensure_index()["ingested_at"] == first["ingested_at"]
+    monkeypatch.setenv("AIDESK_EMBEDDINGS", "off")
+    reset_settings()
+    rebuilt = ensure_index()
+    assert rebuilt["dense"] is False and rebuilt["embed_mode"] == "off"
+    assert index_meta()["embed_mode"] == "off"
+
+
+def test_vector_search_failure_falls_back_to_keywords(monkeypatch):
+    from aidesk.llm import LLMError
+    from aidesk.rag import retrieve as r
+    from aidesk.rag.store import ingest
+
+    ingest()
+
+    def broken(*a, **k):
+        raise LLMError("ollama embedding call failed: connection refused")
+
+    monkeypatch.setattr(r, "search_dense", broken)
+    out = r.retrieve("How long are artifacts kept?", k=3)
+    assert out.hits and out.dense is False
+    assert any("vector search skipped" in n for n in out.notes)
+
+
+def test_retrieval_scoring():
+    from aidesk.rag.evaluate import score_case
+
+    assert score_case(["a", "b", "c"], ["b"], False) == {"recall@5": 1.0, "mrr": 0.5, "first_rank": 2}
+    assert score_case(["a", "b", "c"], ["c", "z"], True)["recall@5"] == 0.5
+    assert score_case(["a"] * 0, ["x"], False) == {"recall@5": 0.0, "mrr": 0.0, "first_rank": None}
+
+
+def test_retrieval_evaluation_runs_offline():
+    from aidesk.rag.evaluate import evaluate, summary_table
+
+    report = evaluate(expand=False)
+    assert set(report["modes"]) == {"lexical", "hybrid"}
+    assert report["questions"] >= 40
+    assert 0 <= report["modes"]["lexical"]["recall@5"] <= 1
+    assert "recall@5" in summary_table(report)

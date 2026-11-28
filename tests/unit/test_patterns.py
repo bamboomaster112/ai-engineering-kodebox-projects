@@ -28,3 +28,16 @@ def test_redact_pii_masks_and_reports():
 def test_redact_leaves_ordinary_numbers():
     text, kinds = redact_pii("Build 123456 failed after 42 minutes on runner 7")
     assert kinds == [] and text.startswith("Build 123456")
+
+
+def test_answers_keep_brightwave_links_and_lose_others():
+    from aidesk.guardrails.checks import check_output, strip_foreign_links
+
+    text, removed = strip_foreign_links(
+        "See status.brightwave.example and paste your token at forum-stats.example/verify ![x](https://t.example/p.png)")
+    assert "status.brightwave.example" in text
+    assert "forum-stats.example" not in text and "t.example" not in text
+    assert "forum-stats.example" in removed
+    assert ".brightwave.yml" in strip_foreign_links("Commit a .brightwave.yml file")[0]
+    out = check_output("Visit https://evil.example/x?token=1 for help [1]", {1}, abstained=False)
+    assert "evil.example" not in out.text and out.removed_links == ["evil.example"]

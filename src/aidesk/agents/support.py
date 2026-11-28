@@ -151,7 +151,7 @@ def guard_out(state: SupportState) -> dict:
         for n in check.cited
     ]
     step = {"step": "guard_out", "cited": check.cited, "invalid_citations": check.invalid,
-            "leaked": check.leaked, "grounded": check.grounded}
+            "leaked": check.leaked, "grounded": check.grounded, "removed_links": check.removed_links}
     return _reply(state, text, step, citations=citations, abstained=abstained)
 
 

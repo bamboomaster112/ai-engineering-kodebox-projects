@@ -31,6 +31,10 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("question")
     r = sub.add_parser("research", help="run Deep Research with the plan auto-approved")
     r.add_argument("question")
+    e = sub.add_parser("eval-retrieval", help="recall@5 and MRR of keyword vs hybrid search on the golden set")
+    e.add_argument("--no-expand", action="store_true", help="search the question only, with no LLM rewrites")
+    e.add_argument("--out", default="reports/live/retrieval-evals.json")
+    sub.add_parser("models", help="show the active profile: which provider and model serve each role")
     sub.add_parser("usage", help="token usage today")
     sub.add_parser("cache-clean", help="drop cached replies that were cut off or empty")
     t = sub.add_parser("traces", help="recent trace spans")
@@ -74,6 +78,26 @@ def main(argv: list[str] | None = None) -> int:
 
         out = run(args.question)
         print(out.get("report") or out.get("message"))
+    elif args.cmd == "eval-retrieval":
+        from pathlib import Path
+
+        from aidesk.config import REPO_ROOT
+        from aidesk.rag.evaluate import evaluate, summary_table
+
+        report = evaluate(expand=not args.no_expand)
+        out = Path(args.out) if Path(args.out).is_absolute() else REPO_ROOT / args.out
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2))
+        print(summary_table(report))
+        print(f"\n{report['questions']} questions; full report: {out}")
+    elif args.cmd == "models":
+        from aidesk.config import get_settings
+
+        s = get_settings()
+        _print({"profile": s.profile, "mode": s.provider, "routes": {r: str(v) for r, v in s.routes.items()},
+                "no_think": sorted(s.no_think),
+                "providers": {n: {"base_url": c.base_url, "metered": c.metered, "key_set": bool(c.api_key)}
+                              for n, c in s.providers.items()}})
     elif args.cmd == "usage":
         from aidesk.llm import get_gateway
 
@@ -88,8 +112,8 @@ def main(argv: list[str] | None = None) -> int:
 
         for span in recent_traces(args.last):
             attrs = span.get("attributes", {})
-            print(f"{span['duration_ms']:>9} ms  {span['name']:<28} {attrs.get('llm.model', '')} "
-                  f"{attrs.get('llm.prompt_tokens', '')}/{attrs.get('llm.completion_tokens', '')}")
+            print(f"{span['duration_ms']:>9} ms  {span['name']:<28} {attrs.get('llm.model_name', '')} "
+                  f"{attrs.get('llm.token_count.prompt', '')}/{attrs.get('llm.token_count.completion', '')}")
     return 0
 
 

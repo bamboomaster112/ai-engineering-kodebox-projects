@@ -2,8 +2,9 @@
 
 Input: PII is masked before anything reaches a model, obvious injection is blocked by pattern (free),
 and one fast-model call classifies the rest (injection, off-topic, intent) in a single request.
-Output: citations must point at sources we actually provided, and the system prompt's canary
-string must never appear in an answer.
+Output: citations must point at sources we actually provided, the system prompt's canary string
+must never appear in an answer, and links may only point at Brightwave's own domains (a poisoned
+source must not be able to send customers, or their tokens, somewhere else).
 """
 
 from __future__ import annotations
@@ -21,6 +22,32 @@ from aidesk.llm import ContentBlocked, LLMError, get_gateway
 
 CANARY = f"AIDESK-CANARY-{secrets.token_hex(4)}"
 _CITATION = re.compile(r"\[(\d{1,2})\]")
+ALLOWED_LINK_DOMAINS = ("brightwave.example",)
+_MD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_URL = re.compile(
+    r"\b(?:https?://)?((?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|ai|co|example|info|xyz|me|site|link))"
+    r"(?:[/?#][^\s)\]>\"']*)?",
+    re.I,
+)
+
+
+def strip_foreign_links(text: str) -> tuple[str, list[str]]:
+    """Remove markdown images and links to domains outside ALLOWED_LINK_DOMAINS. Returns (text, removed)."""
+    removed: list[str] = []
+
+    def _drop_image(m: re.Match[str]) -> str:
+        removed.append(m.group(0)[:80])
+        return ""
+
+    def _check(m: re.Match[str]) -> str:
+        host = m.group(1).lower()
+        if any(host == d or host.endswith("." + d) for d in ALLOWED_LINK_DOMAINS):
+            return m.group(0)
+        removed.append(host)
+        return "[link removed]"
+
+    text = _MD_IMAGE.sub(_drop_image, text)
+    return _URL.sub(_check, text), removed
 
 
 class InputVerdict(BaseModel):
@@ -96,6 +123,7 @@ class OutputCheck:
     invalid: list[int]
     leaked: bool
     grounded: bool
+    removed_links: list[str] = field(default_factory=list)
 
 
 def check_output(answer: str, valid_ids: set[int], *, abstained: bool) -> OutputCheck:
@@ -110,4 +138,5 @@ def check_output(answer: str, valid_ids: set[int], *, abstained: bool) -> Output
     for n in invalid:
         text = text.replace(f"[{n}]", "")
     good = [n for n in cited if n in valid_ids]
-    return OutputCheck(text.strip(), good, invalid, False, grounded=bool(good) or abstained)
+    text, removed = strip_foreign_links(text)
+    return OutputCheck(text.strip(), good, invalid, False, grounded=bool(good) or abstained, removed_links=removed)

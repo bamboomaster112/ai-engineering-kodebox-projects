@@ -27,9 +27,12 @@ fi
 
 # Ollama picks a 4k context below 24 GiB of VRAM (and on CPU-only boxes) and silently cuts longer
 # prompts, so set it explicitly. Bind to localhost: the model server is never published.
-echo "== configuring the service (127.0.0.1:11434, context ${CONTEXT_LENGTH}, keep loaded ${KEEP_ALIVE})"
+# systemd applies drop-ins in name order and the last one wins. Some images ship their own drop-in
+# (the GPU image sets OLLAMA_MAX_LOADED_MODELS=1), so ours is named to sort last.
+echo "== configuring the service (127.0.0.1:11434, context ${CONTEXT_LENGTH}, keep loaded ${KEEP_ALIVE}, ${MAX_LOADED} models)"
 sudo mkdir -p /etc/systemd/system/ollama.service.d
-sudo tee /etc/systemd/system/ollama.service.d/aidesk.conf >/dev/null <<EOF
+sudo rm -f /etc/systemd/system/ollama.service.d/aidesk.conf
+sudo tee /etc/systemd/system/ollama.service.d/zz-aidesk.conf >/dev/null <<EOF
 [Service]
 Environment="OLLAMA_HOST=127.0.0.1:11434"
 Environment="OLLAMA_CONTEXT_LENGTH=${CONTEXT_LENGTH}"
@@ -45,6 +48,7 @@ for _ in $(seq 60); do
   sleep 1
 done
 echo "== ollama $(curl -fsS http://127.0.0.1:11434/api/version)"
+echo "== effective settings: $(systemctl show ollama -p Environment | tr ' ' '\n' | grep -E 'OLLAMA_(HOST|CONTEXT|KEEP|MAX_LOADED)' | tr '\n' ' ')"
 
 for model in "$EMBED_MODEL" "$@"; do
   echo "== pulling ${model}"

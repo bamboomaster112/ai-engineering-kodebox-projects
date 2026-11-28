@@ -67,6 +67,7 @@ class Settings:
     embed_mode: str
     embed_query_instruction: str
     embed_query_format: str
+    query_expansion: str
     playground_models: list[str]
     probe_models: list[str]
     data_dir: Path
@@ -204,6 +205,8 @@ def get_settings() -> Settings:
         embed_mode=os.environ.get("AIDESK_EMBEDDINGS", emb.get("mode", "auto")).strip().lower(),
         embed_query_instruction=str(emb.get("query_instruction", "")).strip(),
         embed_query_format=str(emb.get("query_format", "Instruct: {instruction}\nQuery: {text}")),
+        query_expansion=os.environ.get("AIDESK_QUERY_EXPANSION",
+                                       raw.get("retrieval", {}).get("query_expansion", "auto")).strip().lower(),
         playground_models=playground,
         probe_models=list(raw.get("probe", {}).get("chat", [])),
         data_dir=data_dir,

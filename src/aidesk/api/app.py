@@ -130,7 +130,8 @@ def index() -> FileResponse:
 @app.get("/api/health")
 def health() -> dict:
     s = get_settings()
-    return {"status": "ok", "version": __version__, "provider": s.provider, "roles": s.models,
+    return {"status": "ok", "version": __version__, "provider": s.provider, "profile": s.profile,
+            "roles": s.models, "routes": {role: str(r) for role, r in s.routes.items()},
             "search": s.search_backend, "kb": index_meta()}
 
 

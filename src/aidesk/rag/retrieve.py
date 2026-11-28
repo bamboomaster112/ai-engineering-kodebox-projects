@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from opentelemetry import trace
 from pydantic import BaseModel, Field
 
+from aidesk.config import get_settings
 from aidesk.guardrails.sanitize import sanitize_untrusted
 from aidesk.llm import BudgetExceeded, LLMError, get_gateway
 from aidesk.observability import record_retrieval_span
@@ -127,11 +128,17 @@ def first_stage(question: str, *, dense: bool, expand: bool = True, k: int = 12)
     return rrf([r for r in rankings if r]), queries, notes
 
 
-def retrieve(question: str, k: int = 4, *, expand: bool = True, use_rerank: bool = True, pool: int = 10,
+def should_expand(dense: bool) -> bool:
+    mode = get_settings().query_expansion
+    return mode == "on" or (mode == "auto" and not dense)
+
+
+def retrieve(question: str, k: int = 4, *, expand: bool | None = None, use_rerank: bool = True, pool: int = 10,
              dense: bool | None = None) -> Retrieval:
     with tracer.start_as_current_span("rag.retrieve") as span:
         meta = ensure_index()
         use_dense = bool(meta.get("dense")) if dense is None else (dense and bool(meta.get("dense")))
+        expand = should_expand(use_dense) if expand is None else expand
         fused, queries, notes = first_stage(question, dense=use_dense, expand=expand)
         candidates = fused[:pool]
         hits, reranked = rerank(question, candidates, k) if use_rerank else (candidates[:k], False)
@@ -145,6 +152,7 @@ def retrieve(question: str, k: int = 4, *, expand: bool = True, use_rerank: bool
             notes.append("vector search off: the embedding model was not reachable at indexing time; "
                          "using keyword search")
         span.set_attribute("aidesk.dense", dense_used)
+        span.set_attribute("aidesk.query_rewrites", len(queries) - 1)
         span.set_attribute("aidesk.reranked", reranked)
         record_retrieval_span(span, question, hits)
     return Retrieval(query=question, hits=hits, queries=queries, dense=dense_used, reranked=reranked,

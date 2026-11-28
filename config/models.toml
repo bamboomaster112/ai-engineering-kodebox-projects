@@ -87,6 +87,12 @@ mode = "auto"
 query_instruction = "Given a customer support question, retrieve help-center passages that answer it"
 query_format = "Instruct: {instruction}\nQuery: {text}"
 
+[retrieval]
+# LLM query rewrites before keyword search. "auto" uses them only when the index has no vectors:
+# with vectors, hybrid search found every expected article without rewrites (lab 07), and skipping
+# them saves one model call per question. "on" always rewrites; "off" never does.
+query_expansion = "auto"
+
 [playground]
 # Models offered in the playground. Names without a provider prefix are KodeKey models.
 # A profile can add its own with playground_extra (for example local Ollama models).

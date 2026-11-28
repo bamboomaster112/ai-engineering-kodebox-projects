@@ -74,7 +74,8 @@ async function loadHealth() {
   try {
     const h = await api("api/health");
     const kb = h.kb || {};
-    $("#status").textContent = `${h.provider === "fake" ? "Offline fake model" : "KodeKey"} · main ${h.roles.main} · `
+    const who = h.provider === "fake" ? "Offline fake model" : `profile ${h.profile}`;
+    $("#status").textContent = `${who} · main ${(h.routes || {}).main || h.roles.main} · `
       + `${kb.documents || 0} help articles · ${kb.dense ? "hybrid" : "keyword"} retrieval · search: ${h.search}`;
     $("#health").textContent = JSON.stringify(h, null, 2);
   } catch (e) { $("#status").textContent = `API not reachable: ${e.message}`; }

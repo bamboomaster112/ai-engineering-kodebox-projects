@@ -139,3 +139,20 @@ def test_retrieval_evaluation_runs_offline():
     assert report["questions"] >= 40
     assert 0 <= report["modes"]["lexical"]["recall@5"] <= 1
     assert "recall@5" in summary_table(report)
+
+
+def test_query_rewrites_only_when_the_index_has_no_vectors(monkeypatch):
+    from aidesk.config import reset_settings
+    from aidesk.rag.retrieve import retrieve
+    from aidesk.rag.store import ingest
+
+    ingest()  # the fake provider embeds, so the index is dense
+    assert retrieve("How long are artifacts kept?").queries == ["How long are artifacts kept?"]
+    monkeypatch.setenv("AIDESK_QUERY_EXPANSION", "on")
+    reset_settings()
+    assert len(retrieve("How long are artifacts kept?").queries) > 1
+    monkeypatch.setenv("AIDESK_QUERY_EXPANSION", "auto")
+    monkeypatch.setenv("AIDESK_EMBEDDINGS", "off")
+    reset_settings()
+    ingest()
+    assert len(retrieve("How long are artifacts kept?").queries) > 1

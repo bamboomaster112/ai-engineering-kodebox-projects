@@ -87,6 +87,12 @@ def run_case(case: dict) -> tuple[dict, dict]:
 
 @pytest.fixture(scope="module")
 def results():
+    # Send this run's spans to Phoenix too when OTEL_EXPORTER_OTLP_ENDPOINT is set.
+    from opentelemetry import trace
+
+    from aidesk.observability import setup_tracing
+
+    setup_tracing("aidesk-evals")
     meta = ingest()
     support.reset_graph()
 
@@ -173,6 +179,9 @@ def results():
     text = json.dumps(report, indent=2)
     (out_dir / f"support-evals-{settings.profile}.json").write_text(text)
     (out_dir / "support-evals.json").write_text(text)
+    provider = trace.get_tracer_provider()
+    if hasattr(provider, "force_flush"):
+        provider.force_flush()
     print("\nSUPPORT EVAL SUMMARY " + json.dumps(summary))
     print("BY KIND " + json.dumps(by_kind))
     for r in rows:

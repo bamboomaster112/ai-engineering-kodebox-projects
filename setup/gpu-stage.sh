@@ -19,7 +19,12 @@ unload_images() {
 status() {
   nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader
   ollama ps 2>/dev/null | awk 'NR>1 {print "ollama:", $1, $3, $4}'
-  curl -fsS "$WORKER/health" 2>/dev/null | python3 -c 'import json,sys; h=json.load(sys.stdin); print("images: loaded" if h["loaded"] else "images: idle", h.get("vram_used_gb", ""))' || echo "images: worker not running"
+  local health
+  if health="$(curl -fsS "$WORKER/health" 2>/dev/null)"; then
+    printf '%s' "$health" | python3 -c 'import json,sys; h=json.load(sys.stdin); print("images:", "loaded" if h["loaded"] else "idle", h.get("vram_used_gb", ""))'
+  else
+    echo "images: worker not running"
+  fi
 }
 
 case "${1:-status}" in

@@ -5,6 +5,12 @@
 set -euo pipefail
 VENV="$HOME/aidesk-gpu/venv"
 mkdir -p "$HOME/aidesk-gpu"
+# Triton (used by Unsloth's kernels) compiles small C launchers at run time, and the GPU image has
+# no C compiler.
+if ! command -v gcc >/dev/null 2>&1; then
+  echo "== installing gcc for Triton"
+  sudo apt-get update -qq && sudo apt-get install -y -qq gcc libc6-dev >/dev/null
+fi
 [ -x "$VENV/bin/python" ] || uv venv -q --python 3.12 "$VENV"
 echo "== unsloth, torch and friends (a few minutes)"
 uv pip install -q --python "$VENV/bin/python" unsloth

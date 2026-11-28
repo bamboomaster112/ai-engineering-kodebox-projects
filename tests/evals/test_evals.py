@@ -39,14 +39,19 @@ class Judgement(BaseModel):
     reason: str = ""
 
 
-def judge(question: str, answer: str, sources: list[dict]) -> Judgement:
+def judge(question: str, answer: str, sources: list[dict], history: list[str] | None = None) -> Judgement:
     src = "\n".join(f'<source id="{i}">{html.escape(s["text"][:900])}</source>' for i, s in enumerate(sources, 1))
+    earlier = ""
+    if history:
+        turns = "\n".join(f"<turn>{html.escape(t)}</turn>" for t in history)
+        earlier = (f"<earlier_turns>\n{turns}\n</earlier_turns>\n"
+                   "The earlier turns are context only: grade the answer against the final question.\n")
     return get_gateway().structured(
         [{"role": "user", "content":
           "Grade a customer-support answer.\n"
           "faithfulness: the fraction of the answer's factual claims that the sources support (1.0 = all).\n"
           "relevancy: how directly and completely it answers the question (1.0 = fully).\n"
-          f"<question>{html.escape(question)}</question>\n<sources>\n{src}\n</sources>\n"
+          f"{earlier}<question>{html.escape(question)}</question>\n<sources>\n{src}\n</sources>\n"
           f"<answer>{html.escape(answer)}</answer>"}],
         Judgement, role="judge", purpose="judge", max_tokens=1500)
 
@@ -124,7 +129,7 @@ def results():
                 art = get_article(h["id"].split("#")[0])
                 text = " ".join(s["text"] for s in art["sections"] if s["section"] == h["section"]) if art else ""
                 sources.append({"text": text})
-            j = judge(" ".join([*case.get("history", []), case["question"]]), answer, sources)
+            j = judge(case["question"], answer, sources, case.get("history"))
             row.update(faithfulness=j.faithfulness, relevancy=j.relevancy, judge_reason=j.reason[:300])
         rows.append(row)
 

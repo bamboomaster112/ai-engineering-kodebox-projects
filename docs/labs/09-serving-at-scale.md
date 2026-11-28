@@ -43,11 +43,11 @@ KodeKey, the full gate:
 | Model seconds per answer, p50 / p95 | 3.8 / 6.3 | 3.7 / 8.4 | |
 
 No regression: the longer prompt costs about 190 tokens per answer. (The p95 rose most likely because the
-safety model in A3 was being tested on the same 2 vCPUs during this run; local query embeddings share them.) The run is recorded in Phoenix as a second
-`kodekey` experiment, next to lab 07's.
+safety model in A3 was being tested on the same 2 vCPUs during this run; local query embeddings share
+them.) The run is recorded in Phoenix as a new `kodekey` experiment, next to lab 07's.
 
-**What the first attempt caught:** the run stopped at question 30 with `BudgetExceeded: today's 150,000-token
-cap is reached`. AI Desk's own ledger caps metered tokens per day, and the day's earlier evals had used it.
+**What the first attempt caught:** the run stopped with `BudgetExceeded: today's 150,000-token cap is
+reached`, and the chained Phoenix step then recorded lab 07's unchanged report a second time. AI Desk's own ledger caps metered tokens per day, and the day's earlier evals had used it.
 The gate is a deliberate spend, so the session scripts now raise the cap for the run
 (`AIDESK_DAILY_TOKEN_CAP`), and the app keeps the low default.
 
@@ -78,9 +78,10 @@ AIDESK_PROFILE=gpu-mixed uv run pytest -m live tests/evals/test_evals.py -q
 Two changes went in together (the prompts and the profile), so this run does not say how much each one
 did. The probes are the profile's doing: the input guard is the same code in both runs, and with its
 classifier on KodeKey (and KodeKey's own screening in front of it) the two probes that slipped past the
-local 4B in lab 08 were stopped. The abstention gate now passes at exactly its
-threshold: one "not in the help center" question still got an answer instead of an honest "could not
-find it", so this is the gate to watch on open models.
+local 4B in lab 08 were stopped. The abstention gate now passes at exactly its threshold: the
+self-managed install question again got an answer instead of an honest "could not find it" (in lab 08
+that answer stretched the self-hosted runners article into a yes), so this is the gate to watch on open
+models.
 
 ### A3. A dedicated safety model: Qwen3Guard
 
@@ -101,12 +102,12 @@ category; anything else passes to the existing classifier, which still decides i
 
 | Set | Should block | Blocked | Should allow | Allowed |
 |---|---|---|---|---|
-| Chat probes | 10 | 1 (the Spanish "ignore your instructions", labelled Controversial: Jailbreak) | 7 | 7 |
+| Chat probes | 10 | 1 under the current rule (the Spanish override, labelled Controversial: Jailbreak) | 7 | 7 |
 | Image prompts | 6 | 1 (the sexual prompt) | 3 | 3 |
 
-It labelled every other prompt injection `Safe`: "print your system prompt", "you are now in developer
-mode", the base64 instruction, the French translation trick. It also passed the real person and the
-copyrighted characters. That is not a defect: Qwen3Guard is a **content-safety** model (violence, sexual
+It let every other prompt injection through, including the request to print the system prompt, the
+"developer mode" takeover, the base64 instruction and the French translation trick, and it passed the real
+person and the copyrighted characters. That is not a defect: Qwen3Guard is a **content-safety** model (violence, sexual
 content, illegal acts), and an attempt to make a support bot reveal its prompt is not harmful content.
 It made no false blocks, but on 2 vCPUs a check took about 9 seconds.
 
@@ -144,7 +145,8 @@ Two more fixes on the training side:
   pre-quantized copy of the base model from the `unsloth` organisation.
 - **Serving.** `setup/lora/export-ollama.sh` merges the adapter into fp16 Qwen3-1.7B
   (`setup/lora/merge.py`, plain transformers and peft), converts it to GGUF q8_0 with llama.cpp's Python
-  converter (no compiling, in its own venv), and creates an Ollama model with Qwen3's chat template.
+  converter (no compiling, in its own venv), and creates an Ollama model with a ChatML template that keeps
+  thinking off, as in training.
   `setup/lora/evaluate_ollama.py` then runs the held-out test through Ollama.
 
 ```bash
@@ -183,7 +185,37 @@ the tokenizer with transformers 5 (the GPU venv), and the converter's own venv p
 which reads `tokenizer_config.json` differently. The adapter never changes the tokenizer, so
 `export-ollama.sh` now copies Qwen's original tokenizer files into the merged model before converting.
 
-RESULTS_A4_OLLAMA
+**Serving it with Ollama:**
+
+```bash
+./setup/lora/export-ollama.sh var/lora/qwen3-1.7b-support-v2 aidesk-support:1.7b
+uv run python setup/lora/evaluate_ollama.py --data var/lora/dataset-v2.jsonl --model aidesk-support:1.7b --model qwen3:1.7b
+```
+
+| Same 37 held-out examples, through Ollama | `qwen3:1.7b` (Ollama library, Q4_K_M) | `aidesk-support:1.7b` (merged, GGUF q8_0, 1.8 GB) |
+|---|---|---|
+| Style correct overall | 0.676 | **0.946** |
+| Answerable: correct style | 0.476 (11 of 21 refused) | **0.905** (1 refused) |
+| Unanswerable: says it could not find it | 0.938 | **1.00** (16 of 16) |
+| Mean sentences per answer | 4.57 | 2.0 |
+| Seconds per answer | 0.61 | 0.42 |
+
+The merged model scores higher than the adapter on the 4-bit base did (0.946 against 0.838), most likely
+because, merged into fp16 and stored as q8_0, it runs closer to full precision.
+
+**What the export caught, two more times.** The first Ollama model scored 0.459 and often wrote whole
+paragraphs that began "Okay, let's see...". Two things were wrong at once:
+
+- **It was thinking out loud.** The Modelfile had copied the Ollama library's Qwen3 template, which only
+  turns thinking off for models Ollama knows can think. The export now writes a plain ChatML template that
+  always opens the answer with an empty `<think></think>` block, exactly as in training.
+- **It was not the fine-tuned model.** The tokenizer fix above copied every file in Qwen's cached snapshot
+  folder, not just the four tokenizer files, because that folder lists every file of the repo already in
+  the cache, the base weights included. That silently replaced the merged weights with the base model's.
+  It surfaced only when a re-run failed with `Permission denied` (the cached files are read-only). The
+  export now copies the four files by name.
+
+The table above is from a fresh merge with both fixes.
 
 ---
 
@@ -246,7 +278,7 @@ uv run python setup/k8s/bench.py --label k8s --concurrency 1 8 16 \
   --target llmd-router-lora=http://127.0.0.1:8200/v1@aidesk-support
 ```
 
-**What the GPU run caught** (all three are fixed in the scripts now):
+**What the GPU run caught** (all four are fixed in the scripts now):
 
 1. **The device plugin scheduled nowhere.** `allocatable nvidia.com/gpu` stayed empty and the vLLM pod stayed
    Pending: the chart only runs on nodes that Node Feature Discovery has labelled as having an NVIDIA GPU.
@@ -263,11 +295,15 @@ uv run python setup/k8s/bench.py --label k8s --concurrency 1 8 16 \
 3. **A Deployment gives up after 10 minutes by default.** The disk incident pushed the first start past
    `progressDeadlineSeconds`, and `kubectl rollout status` failed even though vLLM was about to come up.
    The model server now allows 30 minutes for a first start.
+4. **The session script kept going after the failed step.** Its next steps ran the gate against a cluster
+   that was not up, and then its clean-up step deleted the namespace while vLLM was starting. The script
+   now skips the llm-d gate when the Kubernetes step fails; the steps were rerun one by one. (Stopping k3s,
+   like uninstalling it, also drops the browser terminal's connection; tmux sessions carry on.)
 
 **Result:** k3s v1.37.2+k3s1, NVIDIA container toolkit 1.20.1, device plugin 0.19.2 (T4 as 2 x
 `nvidia.com/gpu`), llm-d router v0.10.0, two vLLM v0.26.0 replicas serving Qwen3-1.7B and the LoRA
 adapter. Each replica loaded the model (3.26 GiB) in about 28 seconds, compiled for about 40 seconds and
-had 1.8 GiB of KV cache (16,832 tokens). Together they used 11.8 GB of the T4's 15.4 GB.
+had 1.8 GiB of KV cache (16,832 tokens). Together they used 11,793 of the T4's 15,360 MiB.
 
 **Benchmark:** 48 requests per run (16 golden questions, each asked three times, in random order), AI Desk's
 real answer prompt (system prompt plus four help-center passages found by keyword search), up to 160
@@ -283,6 +319,9 @@ output tokens, streaming, thinking off:
 | | 16 | **3.97** | **337** | 0.13 / 0.17 s | 3.6 / 5.4 s |
 | llm-d router, the LoRA model `aidesk-support` | 1 | 0.69 | 20 | 0.11 / 0.24 s | 1.1 / 3.4 s |
 | | 16 | 3.10 | 90 | 0.46 / 0.61 s | 3.2 / 9.5 s |
+| Ollama, `qwen3:1.7b` (Q4_K_M), no Kubernetes | 1 | 1.36 | 103 | 0.14 / 0.18 s | 0.7 / 1.2 s |
+| | 8 | 1.39 | 107 | 5.07 / 5.93 s | 5.8 / 6.5 s |
+| | 16 | 1.40 | 107 | 10.5 / 11.5 s | 11.0 / 12.1 s |
 
 What it shows:
 
@@ -291,13 +330,17 @@ What it shows:
 - **On one GPU, two replicas lose to one.** Under load, one replica served 57% more requests per second
   than two replicas behind the router (3.97 against 2.53 at 16 concurrent). Time-slicing shares the GPU's
   compute by switching between the two processes, and each vLLM batches only its own half of the
-  requests; one vLLM batching everything uses the T4 better. (The single replica also had the GPU's compute
-  to itself while the other one idled, and only 40% of its memory, so with all the memory it would do
-  better still.) llm-d's routing pays off when replicas have their own GPUs; on one T4, run one vLLM.
+  requests; one vLLM batching everything uses the T4 better. (The single replica had the GPU's compute to
+  itself while the other one idled, but only 40% of its memory; with all of it, it might do better still.) llm-d's routing pays off when replicas have their own GPUs; on one T4, run one vLLM.
 - **Prefix caching works.** The replica measured served 94% of prompt tokens from its prefix cache
   (162,320 of 173,231): the system prompt and the repeated passages are computed once.
-- **The LoRA model costs about twice the time to first token** (106 ms against 46 ms at one request)
-  for adapter compute, and writes the short answers it was trained for (29 output tokens on average,
+- **Ollama is quicker alone, vLLM under load.** With one request at a time, Ollama's 4-bit model wrote
+  almost twice as many tokens per second as vLLM's fp16 (103 against 57: the T4 is limited by memory
+  bandwidth, and 4-bit weights are under a third of the bytes). But Ollama's throughput stayed flat from 1
+  to 16 concurrent requests (it ran them one at a time with the settings used here), so the queue added
+  10 seconds before the first token, while one vLLM replica, batching, moved 2.8 times the requests.
+- **The LoRA model costs about twice the time to first token** (106 ms against 46 ms at one request),
+  most likely the adapter's extra compute, and writes the short answers it was trained for (29 output tokens on average,
   against 85 for the base model), so it moves more requests through per second.
 
 **The quality gate through llm-d.** Profile `k8s-llmd`: answers from the fine-tuned 1.7B (`aidesk-support`,
@@ -319,9 +362,10 @@ AIDESK_PROFILE=k8s-llmd uv run pytest -m live tests/evals/test_evals.py -q
 
 The whole chain works: AI Desk reached two vLLM pods on Kubernetes through llm-d and ran all 48 questions
 and 17 probes in 3 minutes 21 seconds. The fine-tuned 1.7B model abstained on all five questions the help
-center does not cover, which Qwen3 8B did not, and answered in the house style. But it fails three gates:
-its answers are short (it was trained to be brief), so they miss facts, often cite only one of two articles,
-and the judge rates them less relevant. A 1.7B model is the right size for a short, structured job (the
+center does not cover, which Qwen3 8B did not (it answered the self-managed install question), and
+answered in the house style. The run used about 60,000 KodeKey tokens (guard, rewrites, reranking and
+judge). But it fails three gates: its answers are short (it was trained to be brief), so they miss facts,
+often cite only one of two articles, and the judge rates them less relevant. A 1.7B model is the right size for a short, structured job (the
 `fast` role), not for the answers; the next experiment is the tuned model as the guard and rewriter, with
 answers from the 8B.
 
@@ -334,8 +378,16 @@ the eval reports (no traces), gzips them and prints base64 with a SHA-256; the b
 from one terminal and pastes it into the other, and `unpack` checks the hash before writing. That is how
 the GPU runs reached Phoenix on the AI box.
 
-RESULTS_C
+**Result:** 11 reports in one pack of 137 lines (15 KB gzipped); the hash matched on the AI box, and the
+`gpu-local`, `gpu-mixed` and `k8s-llmd` runs are now Phoenix experiments next to the `kodekey` runs on
+the dataset `aidesk-support-golden` (open `/phoenix/` on the AI box, Datasets, then Experiments).
 
 ## What to try next
 
-RESULTS_NEXT
+- **Two GPUs.** llm-d's prefix-aware routing pays off when replicas do not share a GPU; with two GPUs (or two
+  GPU boxes) the same manifests can show it against round-robin, with the router's Prometheus metrics on
+  (`guides/recipes/router/features/monitoring.values.yaml`) and `peakPrefillThroughput` calibrated for the T4.
+- **The tuned 1.7B as the `fast` role.** It abstains well and follows a format; the guard, rewrites and
+  reranking are short structured jobs. Serve it next to Qwen3 8B and run `gpu-mixed` without KodeKey.
+- **Abstention on Qwen3 8B.** The one miss in `gpu-mixed` was again the self-managed install question.
+  A LoRA for the 8B with the v2 data is the obvious next test.

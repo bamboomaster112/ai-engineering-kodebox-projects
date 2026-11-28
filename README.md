@@ -132,11 +132,17 @@ on four held-out articles, correct style rose from 0.595 (base) to 0.838, and an
 0.286 to 0.762, while it abstained on 15 of 16 unanswerable ones. The base model, given the stricter prompt,
 refused 15 of 21 questions it could have answered.
 
+Exported to Ollama (merged, GGUF q8_0), the tuned model scored 0.946 on the same test, against 0.676 for
+the library's `qwen3:1.7b`, and abstained on 16 of 16.
+
 **vLLM and llm-d on k3s:** two vLLM replicas (Qwen3-1.7B plus the LoRA adapter) sharing the T4, behind the
-llm-d router. The router added no measurable latency, prefix caching served 94% of prompt tokens, and
+llm-d router. The router added no measurable latency, prefix caching served 94% of prompt tokens on the
+replica measured, and
 **one replica beat two**: 3.97 against 2.53 requests per second at 16 concurrent requests, because
 time-slicing one GPU between two vLLM processes wastes what one process's batching gains. llm-d pays off
-when each replica has its own GPU.
+when each replica has its own GPU. Against Ollama, one vLLM replica moved 2.8 times the requests at 16
+concurrent (Ollama ran them one at a time with the settings used), while Ollama's 4-bit model was faster
+for a single user.
 
 **The same gate through llm-d** (profile `k8s-llmd`, answers from the fine-tuned 1.7B on vLLM): the whole
 chain ran (48 questions and 17 probes in 3 minutes 21 seconds), abstention was 5 of 5 and probes 17 of 17,

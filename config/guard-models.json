@@ -1,4 +1,4 @@
 {
   "_note": "Hugging Face revisions the safety model server downloads. 'main' until the first download; then setup/pin-image-models.py --pins config/guard-models.json records the exact commit.",
-  "Qwen/Qwen3Guard-Gen-0.6B": "main"
+  "Qwen/Qwen3Guard-Gen-0.6B": "fada3b2f655b89601929198343c94cd2f64d93cc"
 }

@@ -1,0 +1,56 @@
+# Model servers for the llm-d InferencePool (rendered by setup/k8s/deploy-llmd.sh).
+# Mode ${MODE}: "gpu" runs vLLM on the T4, "sim" runs llm-d's GPU-free vLLM simulator.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aidesk-modelserver
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aidesk-decode
+spec:
+  replicas: ${REPLICAS}
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {llm-d.ai/guide: aidesk, llm-d.ai/role: decode}
+  template:
+    metadata:
+      labels: {llm-d.ai/guide: aidesk, llm-d.ai/role: decode, llm-d.ai/model: qwen3-1.7b}
+    spec:
+      serviceAccountName: aidesk-modelserver
+      ${RUNTIME_CLASS}
+      containers:
+        - name: modelserver
+          image: ${IMAGE}
+          ${COMMAND}
+          args: ${ARGS}
+          env: ${ENV}
+          ports:
+            - {name: modelserver, containerPort: 8000, protocol: TCP}
+          resources: ${RESOURCES}
+          startupProbe:
+            httpGet: {path: /v1/models, port: modelserver}
+            periodSeconds: 10
+            failureThreshold: 90
+          readinessProbe:
+            httpGet: {path: /v1/models, port: modelserver}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: modelserver}
+            periodSeconds: 10
+            failureThreshold: 3
+          volumeMounts: ${MOUNTS}
+      volumes: ${VOLUMES}
+---
+# One Service per pod is not needed: the router finds pods by label. This Service only lets the
+# benchmark reach a single replica directly, to compare with routing through llm-d.
+apiVersion: v1
+kind: Service
+metadata:
+  name: aidesk-decode-direct
+spec:
+  selector: {llm-d.ai/guide: aidesk, llm-d.ai/role: decode}
+  ports:
+    - {name: http, port: 8000, targetPort: modelserver}

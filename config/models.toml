@@ -43,6 +43,17 @@ json_schema = false
 embed_dimensions_param = false
 reasoning_effort_none = false
 
+[providers.llmd]
+# Phase 9: vLLM pods behind the llm-d router on k3s, reached through a port-forward on 127.0.0.1
+# (setup/k8s/deploy-llmd.sh). vLLM turns Qwen3's thinking off through a chat-template flag.
+base_url = "http://127.0.0.1:8200/v1"          # AIDESK_LLMD_BASE_URL overrides
+api_key_env = ""
+metered = false
+json_schema = true
+embed_dimensions_param = false
+reasoning_effort_none = false
+chat_template_no_think = true
+
 # ---- profiles --------------------------------------------------------------------------------
 
 [profiles.kodekey]
@@ -88,6 +99,21 @@ reasoning = "qwen3:8b"
 judge = "kodekey:claude-haiku-5-5"
 embed = "qwen3-embedding:0.6b"
 image = "kodekey:openai/gpt-5-image-mini"      # the image service itself is the local SDXL worker
+
+[profiles.k8s-llmd]
+# Phase 9 on the GPU box: the AI Desk fine-tuned Qwen3-1.7B (LoRA adapter "aidesk-support") served by
+# two vLLM replicas behind llm-d's prefix- and load-aware router. Safety and rewrites stay on KodeKey.
+default_provider = "llmd"
+no_think = ["main", "reasoning"]
+playground_extra = ["llmd:aidesk-support", "llmd:qwen3-1.7b"]
+
+[profiles.k8s-llmd.roles]
+fast = "kodekey:claude-haiku-5-5"
+main = "aidesk-support"
+reasoning = "aidesk-support"
+judge = "kodekey:claude-haiku-5-5"
+embed = "ollama:qwen3-embedding:0.6b"
+image = "kodekey:openai/gpt-5-image-mini"
 
 [profiles.cpu-local]
 # For checking the local code path on the CPU box with a tiny model (slow, not for real use).

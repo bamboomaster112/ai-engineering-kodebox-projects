@@ -1,0 +1,47 @@
+# llm-d router (Standalone Mode: Envoy sidecar + Endpoint Picker in one pod), sized for one node.
+# Chart: oci://ghcr.io/llm-d/charts/llm-d-router-standalone v0.10.0 (llm-d v0.9.0).
+# Based on llm-d's guides/recipes/router/base.values.yaml and the optimized-baseline guide's
+# plugins, with requests cut from 4 CPU / 8 GiB per container to what a 4-vCPU box can hold.
+router:
+  extraServicePorts:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8081
+  epp:
+    replicas: 1
+    flags:
+      v: 2
+    resources:
+      requests: {cpu: 250m, memory: 256Mi}
+      limits: {memory: 1Gi}
+    pluginsConfigFile: "aidesk-plugins.yaml"
+    pluginsCustomConfig:
+      aidesk-plugins.yaml: |
+        apiVersion: llm-d.ai/v1alpha1
+        kind: EndpointPickerConfig
+        # The optimized baseline: send a request to the replica that already holds its prompt prefix
+        # in KV cache, unless that replica is much busier (token-load scorer).
+        plugins:
+        - type: approx-prefix-cache-producer
+        - type: inflight-load-producer
+        - type: prefix-cache-affinity-filter
+        - type: token-load-scorer
+        schedulingProfiles:
+        - name: default
+          plugins:
+          - pluginRef: prefix-cache-affinity-filter
+          - pluginRef: token-load-scorer
+  inferencePool:
+    failureMode: "FailOpen"
+  modelServers:
+    protocol: http
+    matchLabels:
+      llm-d.ai/guide: aidesk
+  proxy:
+    proxyType: envoy
+    args: ["--service-node", "envoy-sidecar", "--log-level", "warn", "--concurrency", "2",
+           "--drain-strategy", "immediate", "--drain-time-s", "10", "-c", "/etc/envoy/envoy.yaml"]
+    resources:
+      requests: {cpu: 250m, memory: 128Mi}
+      limits: {memory: 512Mi}

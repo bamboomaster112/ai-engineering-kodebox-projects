@@ -5,6 +5,7 @@ that serves it and the model name that provider knows. One repo runs several way
   kodekey    the always-on AI Engineering box (KodeKey chat, local Ollama embeddings)
   gpu-local  GPU box sessions (open models through Ollama, KodeKey judge)
   gpu-mixed  GPU box sessions: Qwen3 answers locally; guard, rewrites and judge on KodeKey
+  k8s-llmd   phase 9: answers from vLLM behind llm-d on k3s (the fine-tuned Qwen3-1.7B), rest as gpu-mixed
   cpu-local  the local code path on CPU with a tiny model
 """
 
@@ -20,7 +21,8 @@ from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ROLES = ("fast", "main", "reasoning", "judge", "embed", "image", "safety")
-BASE_URL_ENV = {"kodekey": "OPENAI_BASE_URL", "ollama": "OLLAMA_BASE_URL", "guard": "AIDESK_GUARD_BASE_URL"}
+BASE_URL_ENV = {"kodekey": "OPENAI_BASE_URL", "ollama": "OLLAMA_BASE_URL", "guard": "AIDESK_GUARD_BASE_URL",
+                "llmd": "AIDESK_LLMD_BASE_URL"}
 
 
 def _load_env_files() -> None:
@@ -46,6 +48,7 @@ class ProviderConfig:
     json_schema: bool
     embed_dimensions_param: bool
     reasoning_effort_none: bool
+    chat_template_no_think: bool = False
 
 
 @dataclass(frozen=True)
@@ -146,6 +149,7 @@ def _providers(raw: dict) -> dict[str, ProviderConfig]:
             json_schema=bool(cfg.get("json_schema", False)),
             embed_dimensions_param=bool(cfg.get("embed_dimensions_param", True)),
             reasoning_effort_none=bool(cfg.get("reasoning_effort_none", False)),
+            chat_template_no_think=bool(cfg.get("chat_template_no_think", False)),
         )
     return out
 

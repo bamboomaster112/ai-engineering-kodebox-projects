@@ -87,6 +87,17 @@ def test_mixed_profile_keeps_safety_and_rewrites_on_kodekey(monkeypatch):
     assert "reasoning_effort" not in fakes["kodekey"].requests[0]
 
 
+def test_llmd_profile_turns_thinking_off_with_the_chat_template_flag(monkeypatch):
+    gw, fakes = live_gateway(monkeypatch, "k8s-llmd")
+    fakes["llmd"] = RecordingProvider("llmd")
+    gw._providers["llmd"] = fakes["llmd"]
+    gw.chat([{"role": "user", "content": "answer"}], role="main", purpose="t")
+    (req,) = fakes["llmd"].requests
+    assert req["model"] == "aidesk-support"
+    assert req["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert "reasoning_effort" not in req
+
+
 def test_role_override_from_environment(monkeypatch):
     monkeypatch.setenv("AIDESK_MODEL_MAIN", "ollama:qwen3:4b")
     reset_settings()

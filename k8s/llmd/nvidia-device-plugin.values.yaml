@@ -1,0 +1,14 @@
+# NVIDIA device plugin for k3s: uses the "nvidia" runtime k3s found on the host, and shares the
+# single T4 between two pods by time-slicing. Time-slicing shares compute, not memory: each vLLM
+# pod is told how much GPU memory it may take (--gpu-memory-utilization), so they fit side by side.
+runtimeClassName: nvidia
+config:
+  default: shared
+  map:
+    shared: |-
+      version: v1
+      sharing:
+        timeSlicing:
+          resources:
+            - name: nvidia.com/gpu
+              replicas: 2

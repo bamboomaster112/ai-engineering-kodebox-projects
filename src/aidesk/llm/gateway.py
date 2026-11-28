@@ -138,6 +138,13 @@ class Gateway:
         cfg = self.settings.providers.get(route.provider)
         return bool(cfg and getattr(cfg, flag))
 
+    def _no_think(self, route: Route, request: dict) -> None:
+        """Ask the provider to skip thinking: Ollama takes reasoning_effort, vLLM a chat-template flag."""
+        if self._capable(route, "reasoning_effort_none"):
+            request["reasoning_effort"] = "none"
+        elif self._capable(route, "chat_template_no_think"):
+            request["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+
     def _metered(self, route: Route) -> bool:
         return self._fixed is None and self.settings.is_metered(route.provider)
 
@@ -174,10 +181,9 @@ class Gateway:
                 request["tool_choice"] = tool_choice
         if response_format:
             request["response_format"] = response_format
-        if role in self.settings.no_think and not model_explicit(model, role, self) \
-                and self._capable(route, "reasoning_effort_none"):
+        if role in self.settings.no_think and not model_explicit(model, role, self):
             # Qwen3 and similar hybrid models answer directly instead of thinking first.
-            request["reasoning_effort"] = "none"
+            self._no_think(route, request)
 
         scope_run, scope_cap = current_run()
         run_id = run_id or scope_run
@@ -241,8 +247,8 @@ class Gateway:
         request = {"model": model, "messages": messages, "max_tokens": max_tokens}
         if temperature is not None:
             request["temperature"] = temperature
-        if role in self.settings.no_think and self._capable(route, "reasoning_effort_none"):
-            request["reasoning_effort"] = "none"
+        if role in self.settings.no_think:
+            self._no_think(route, request)
         run_id, cap = current_run()
         self.ledger.check(_estimate_tokens(request), self._metered(route), run_id, cap)
         started = time.perf_counter()

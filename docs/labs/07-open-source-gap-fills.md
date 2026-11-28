@@ -245,7 +245,41 @@ the point here; the plumbing is, and it works before any GPU hour is spent.
 
 ## Step 9: Everything from a fresh clone
 
-RESULTS_STEP9
+```bash
+cd ~ && git clone https://github.com/bamboomaster112/ai-engineering-kodebox-projects.git aidesk-fresh
+cd aidesk-fresh
+AIDESK_DATA_DIR=$HOME/ai-engineering-kodebox-projects/var ./run-all.sh
+```
+
+`run-all.sh` now has a retrieval gate step, and uses SearXNG and Phoenix when they are running.
+`AIDESK_DATA_DIR` points the fresh clone at the main checkout's response cache, which saves about 250k
+KodeKey tokens. The code, environment, index and services all come from the fresh clone; only identical
+model calls are reused. Answer calls still run, because the system prompt carries a canary string that
+changes with every process.
+
+**Result: all 12 steps passed in 339 seconds.**
+
+| Step | Result | Time |
+|---|---|---|
+| setup: locked environment | PASS | 2s |
+| offline tests (fake model): 95 tests | PASS | 33s |
+| lint + security rules (ruff) | PASS | 0s |
+| static security scan (bandit) | PASS | 2s |
+| dependency audit (pip-audit) | PASS | 5s |
+| index knowledge base: 15 articles, 44 chunks, vectors on | PASS | 2s |
+| retrieval gate (keyword vs hybrid): 2 tests | PASS | 5s |
+| live agents (KodeKey + web through SearXNG): 3 tests | PASS | 45s |
+| support evals (quality gate): 7 gates | PASS | 176s |
+| start services (tmux) | PASS | 13s |
+| publish /app/ and /phoenix/ via nginx | PASS | 7s |
+| end to end through nginx, MCP, A2A, Phoenix, SearXNG: 10 tests | PASS | 49s |
+
+Afterwards, run `./setup/start-services.sh` from the main checkout again, so the long-running services
+come from there.
+
+**KodeKey use for the whole of phase 7** (by AI Desk's ledger, KodeKey calls only): about 380k tokens.
+That covers the retrieval evaluations, two full runs of the 48-question gate, the fresh-clone run and the
+smoke tests. Local Ollama calls are free and do not count against `AIDESK_DAILY_TOKEN_CAP`.
 
 ## Troubleshooting
 
@@ -257,3 +291,14 @@ RESULTS_STEP9
 | Index rebuilds on the first request after a change | Expected: the embedding route, size or mode changed. |
 | `/phoenix/` shows a blank page | Phoenix is still starting (it takes up to a minute on 2 vCPU): `tmux attach -t aidesk-tools`. |
 | SearXNG returns no results | Some engines block datacenter IPs; AI Desk falls back to ddgs automatically. |
+
+## Exercises
+
+1. Set `AIDESK_QUERY_EXPANSION=on`, re-run the gate, and compare tokens per answer and model seconds with
+   the numbers above. Is one extra call per question worth it with vectors on?
+2. Stop Ollama (`sudo systemctl stop ollama`), ask a question, and find the `vector search skipped` note in
+   the trace in Phoenix. Start it again and run `uv run aidesk ingest`.
+3. Change `[embeddings] dimensions` to 256, watch the index rebuild itself on the next request, and run
+   `uv run aidesk eval-retrieval` to see what the smaller vectors cost.
+4. Write two more paraphrase questions that share no words with their article, add them to
+   `tests/evals/golden_support.jsonl`, and check whether keyword-only search (`--no-expand`) finds them.

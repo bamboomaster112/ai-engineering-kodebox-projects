@@ -119,7 +119,23 @@ rewrites now run only when vectors are unavailable, one model call less per ques
 | Guardrail probes | 17 of 17 | all |
 | Tokens per answer; model seconds p50 / p95 | 2,837; 3.8 / 6.3 | |
 
-RESULTS_FRESH_CLONE
+**`./run-all.sh` from a fresh clone** (sharing the main checkout's response cache): 12 of 12 steps passed in
+339 seconds.
+
+| Step | Result | Time |
+|---|---|---|
+| setup: locked environment | PASS | 2s |
+| offline tests (fake model): 95 tests | PASS | 33s |
+| lint + security rules (ruff) | PASS | 0s |
+| static security scan (bandit) | PASS | 2s |
+| dependency audit (pip-audit) | PASS | 5s |
+| index knowledge base: 15 articles, 44 chunks, vectors on | PASS | 2s |
+| retrieval gate (keyword vs hybrid): 2 tests | PASS | 5s |
+| live agents (KodeKey + web through SearXNG): 3 tests | PASS | 45s |
+| support evals (quality gate): 7 gates | PASS | 176s |
+| start services (tmux) | PASS | 13s |
+| publish /app/ and /phoenix/ via nginx | PASS | 7s |
+| end to end through nginx, MCP, A2A, Phoenix, SearXNG: 10 tests | PASS | 49s |
 
 ### Phases 0 to 6 (20 November 2026)
 

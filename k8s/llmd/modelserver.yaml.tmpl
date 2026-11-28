@@ -12,6 +12,7 @@ metadata:
   name: aidesk-decode
 spec:
   replicas: ${REPLICAS}
+  progressDeadlineSeconds: 1800   # the first start pulls a 9 GB image and loads the model
   strategy: {type: Recreate}
   selector:
     matchLabels: {llm-d.ai/guide: aidesk, llm-d.ai/role: decode}

@@ -21,6 +21,12 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 
 if [ "$MODE" != "--cpu" ]; then
+  # The vLLM image is 8.9 GB compressed and about 20 GB unpacked; containerd holds both during the pull.
+  free_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+  if [ "$free_gb" -lt 35 ]; then
+    echo "WARNING: ${free_gb} GB free on /; pulling vLLM needs about 35 GB. Free space first (for example"
+    echo "         unused Hugging Face models: huggingface_hub.scan_cache_dir().delete_revisions(...))."
+  fi
   nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
   if ! command -v nvidia-ctk >/dev/null 2>&1; then
     echo "== installing nvidia-container-toolkit (NVIDIA's apt repository)"
